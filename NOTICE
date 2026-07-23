@@ -1,0 +1,9 @@
+Open Crystal Viewer is an original project and does not contain CCDC Mercury code, assets, branding, screenshots, or database content.
+
+Runtime dependencies and licenses:
+- React, React DOM, Three.js, Zustand, and Radix UI: MIT
+- Lucide: ISC
+
+Element display colors are project-authored adaptations of common element-color conventions. Covalent and van der Waals radii are rounded educational values compiled from widely published chemistry reference values, including Cordero et al., Dalton Transactions (2008) for covalent radii and Bondi, Journal of Physical Chemistry (1964) for van der Waals radii. The compact table is distributed as part of this MIT-licensed project; consult primary references for research-grade work.
+
+Bundled samples are project-authored and dedicated to CC0 1.0 as described in public/samples/README.md.
