@@ -158,7 +158,7 @@ export default function App() {
     >
       <header className="topbar">
         <div className="brand">
-          <Box /> <span>Open Crystal Viewer</span>
+          <Box /> <span>Neptune</span>
         </div>
         <button className="primary" onClick={() => input.current?.click()}>
           <FileUp />

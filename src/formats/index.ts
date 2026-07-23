@@ -114,10 +114,7 @@ export function writeExpandedCif(
   return lines.join("\n") + "\n";
 }
 export const writeDisplayXyz = (d: DisplayStructure) =>
-  writeXyz(
-    d.atoms,
-    `Visible ${d.packing.scope} atoms exported by Open Crystal Viewer`,
-  );
+  writeXyz(d.atoms, `Visible ${d.packing.scope} atoms exported by Neptune`);
 export function downloadText(name: string, text: string, type = "text/plain") {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type }));

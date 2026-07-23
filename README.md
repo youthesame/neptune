@@ -1,6 +1,6 @@
-# Open Crystal Viewer
+# Neptune
 
-Open Crystal Viewer is an original MIT-licensed, browser-only crystallographic viewer. It focuses on useful local-file workflows: CIF parsing, explicit symmetry expansion, cell replication, interactive Three.js rendering, atom selection, measurements, geometric contact analysis, and normalized exports. It is not affiliated with CCDC and does not copy Mercury code, assets, branding, or interface layout.
+Neptune is an original MIT-licensed, browser-only crystallographic viewer. It focuses on useful local-file workflows: CIF parsing, explicit symmetry expansion, cell replication, interactive Three.js rendering, atom selection, measurements, geometric contact analysis, and normalized exports. It is not affiliated with CCDC and does not copy Mercury code, assets, branding, or interface layout.
 
 ## Features
 

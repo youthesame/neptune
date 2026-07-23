@@ -56,7 +56,7 @@ export function writeXyz(
     element: string;
     cartesian: readonly [number, number, number];
   }[],
-  comment = "Visible atoms exported by Open Crystal Viewer",
+  comment = "Visible atoms exported by Neptune",
 ): string {
   return `${atoms.length}\n${comment}\n${atoms.map((a) => `${a.element} ${a.cartesian.map((v) => v.toFixed(6)).join(" ")}`).join("\n")}\n`;
 }
