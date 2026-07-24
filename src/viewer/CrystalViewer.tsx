@@ -161,7 +161,6 @@ export function CrystalViewer() {
       ref={ref}
       role="application"
       tabIndex={0}
-      aria-describedby="viewer-interaction-help"
       data-atom-count={state.display?.atoms.length ?? 0}
       data-bond-count={state.display?.bonds.length ?? 0}
       data-component-count={componentCount}
@@ -180,13 +179,6 @@ export function CrystalViewer() {
           : "Empty crystal structure viewport"
       }
     >
-      <div id="viewer-interaction-help" className="tool-instruction">
-        {state.tool === "select"
-          ? "Click atom: toggle · Drag: rotate model · Shift-drag: rotate in view plane · Command/Meta-drag: pan · Option/Alt-drag: lasso · Ctrl-drag: zoom"
-          : `${state.tool}: click atom ${state.selectedAtomIds.length + 1} of ${
-              { distance: 2, angle: 3, torsion: 4 }[state.tool]
-            } · Drag rotate · Shift-drag rotate in view plane · Command/Meta-drag pan · Option/Alt-drag lasso · Ctrl-drag zoom`}
-      </div>
       {lasso && lasso.length > 1 && (
         <svg className="selection-lasso" aria-hidden="true">
           <polygon

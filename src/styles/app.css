@@ -659,9 +659,10 @@ p {
   font-size: 12px;
 }
 
-.hover-card,
-.tool-instruction {
+.hover-card {
   position: absolute;
+  left: 10px;
+  bottom: 10px;
   z-index: 4;
   pointer-events: none;
   background: #132126e8;
@@ -669,18 +670,8 @@ p {
   border: 1px solid #36515a;
   border-radius: 6px;
   padding: 7px 9px;
-  font-size: 11px;
-}
-.hover-card {
-  left: 10px;
-  bottom: 10px;
   font-family: var(--mono);
-}
-.tool-instruction {
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  color: var(--accent-2);
+  font-size: 11px;
 }
 .status {
   display: flex;
