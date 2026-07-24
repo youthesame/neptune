@@ -1,7 +1,14 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { getElement } from "../core/elements";
+import { effectiveAtomColor } from "../core/colors";
+import {
+  getCrystallographicView,
+  type CrystallographicAxis,
+} from "../core/camera";
 import type {
+  AtomColorOverrides,
+  ComponentColorOverrides,
   ContactResult,
   CrystalStructure,
   DisplayStructure,
@@ -108,10 +115,12 @@ export class SceneController {
     showCell: boolean,
     showAxes: boolean,
     showLabels: boolean,
-    selected: readonly number[],
+    selected: readonly string[],
     contacts: readonly ContactResult[],
     showContacts: boolean,
     measurements: readonly Measurement[],
+    atomColorOverrides: AtomColorOverrides,
+    componentColorOverrides: ComponentColorOverrides,
   ) {
     this.disposeGroup(this.structureGroup);
     this.disposeGroup(this.overlayGroup);
@@ -132,7 +141,7 @@ export class SceneController {
     for (const [element, atoms] of groups) {
       const el = getElement(element);
       const material = new THREE.MeshStandardMaterial({
-        color: el.color,
+        color: 0xffffff,
         roughness: 0.46,
         metalness: el.metal ? 0.12 : 0,
       });
@@ -152,9 +161,16 @@ export class SceneController {
         dummy.scale.setScalar(radius);
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
+        mesh.setColorAt(
+          i,
+          new THREE.Color(
+            effectiveAtomColor(a, atomColorOverrides, componentColorOverrides),
+          ),
+        );
         ids.push(a.instanceId);
       });
       mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       this.atomPickMaps.set(mesh, ids);
       this.structureGroup.add(mesh);
     }
@@ -180,38 +196,41 @@ export class SceneController {
       ];
     };
     if (!["space-filling", "atom-only"].includes(preset)) {
-      const line = preset === "wireframe";
-      for (const b of display.bonds) {
-        const a = display.atoms[b.atomAInstanceId],
-          c = display.atoms[b.atomBInstanceId];
-        const pointA = offsetPoint(a.cartesian, b.cellOffsetA);
-        const pointB = offsetPoint(c.cartesian, b.cellOffsetB);
+      const segments: [readonly number[], readonly number[]][] = [];
+      for (const bond of display.bonds) {
+        const atomA = display.atoms[bond.atomAInstanceId];
+        const atomB = display.atoms[bond.atomBInstanceId];
         if (
           !showHydrogen &&
-          ([a.element, c.element].includes("H") ||
-            [a.element, c.element].includes("D"))
+          [atomA.element, atomB.element].some((element) =>
+            ["H", "D"].includes(element),
+          )
         )
           continue;
+        segments.push([
+          offsetPoint(atomA.cartesian, bond.cellOffsetA),
+          offsetPoint(atomB.cartesian, bond.cellOffsetB),
+        ]);
+      }
+      if (segments.length)
         this.structureGroup.add(
-          line
-            ? this.makeLine(pointA, pointB, 0x879ba5)
-            : this.makeCylinder(
-                pointA,
-                pointB,
+          preset === "wireframe"
+            ? this.makeLineSegments(segments, 0x879ba5)
+            : this.makeInstancedCylinders(
+                segments,
                 preset === "stick" ? 0.16 : 0.1,
                 0xa8b1b6,
               ),
         );
-      }
     }
     if (showCell && structure?.cell) this.addCell(structure, display);
     if (showAxes && structure?.cell) this.addAxes(structure);
     if (showLabels)
       for (const atom of visible.slice(0, 250))
         this.overlayGroup.add(this.makeLabel(atom.label, atom.cartesian));
-    for (const id of selected) {
-      const atom = display.atoms[id];
-      if (!atom) continue;
+    const selectedSet = new Set(selected);
+    for (const atom of display.atoms) {
+      if (!selectedSet.has(atom.stableId)) continue;
       const halo = new THREE.Mesh(
         new THREE.SphereGeometry(getElement(atom.element).ball * 1.45, 20, 12),
         new THREE.MeshBasicMaterial({
@@ -236,11 +255,16 @@ export class SceneController {
             ),
           );
       }
+    const atomsByStableId = new Map(
+      display.atoms.map((atom) => [atom.stableId, atom]),
+    );
     for (const m of measurements) {
-      const ids = m.atomIds.map((i) => display.atoms[i]).filter(Boolean);
+      const ids = m.atomIds
+        .map((id) => atomsByStableId.get(id))
+        .filter(Boolean);
       for (let i = 1; i < ids.length; i++)
         this.overlayGroup.add(
-          this.makeLine(ids[i - 1].cartesian, ids[i].cartesian, 0x62d8cc),
+          this.makeLine(ids[i - 1]!.cartesian, ids[i]!.cartesian, 0x62d8cc),
         );
     }
     this.render();
@@ -314,26 +338,53 @@ export class SceneController {
       ),
     );
   }
-  private makeCylinder(
-    a: readonly number[],
-    b: readonly number[],
+  private makeInstancedCylinders(
+    segments: readonly (readonly [readonly number[], readonly number[]])[],
     radius: number,
     color: number,
   ) {
-    const av = new THREE.Vector3().fromArray(a),
-      bv = new THREE.Vector3().fromArray(b),
-      mid = av.clone().add(bv).multiplyScalar(0.5),
-      dir = bv.clone().sub(av);
-    const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius, radius, dir.length(), 10),
+    const mesh = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(radius, radius, 1, 10),
       new THREE.MeshStandardMaterial({ color, roughness: 0.55 }),
+      segments.length,
     );
-    mesh.position.copy(mid);
-    mesh.quaternion.setFromUnitVectors(
-      new THREE.Vector3(0, 1, 0),
-      dir.normalize(),
-    );
+    const up = new THREE.Vector3(0, 1, 0);
+    const matrix = new THREE.Matrix4();
+    const quaternion = new THREE.Quaternion();
+    const midpoint = new THREE.Vector3();
+    const direction = new THREE.Vector3();
+    const scaleVector = new THREE.Vector3(1, 1, 1);
+    segments.forEach(([a, b], index) => {
+      const start = new THREE.Vector3().fromArray(a);
+      const end = new THREE.Vector3().fromArray(b);
+      direction.subVectors(end, start);
+      midpoint.addVectors(start, end).multiplyScalar(0.5);
+      const length = direction.length();
+      if (length > 1e-12)
+        quaternion.setFromUnitVectors(up, direction.clone().normalize());
+      else quaternion.identity();
+      scaleVector.set(1, length, 1);
+      matrix.compose(midpoint, quaternion, scaleVector);
+      mesh.setMatrixAt(index, matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
     return mesh;
+  }
+  private makeLineSegments(
+    segments: readonly (readonly [readonly number[], readonly number[]])[],
+    color: number,
+  ) {
+    const positions = new Float32Array(segments.length * 6);
+    segments.forEach(([a, b], index) => {
+      positions.set(a, index * 6);
+      positions.set(b, index * 6 + 3);
+    });
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    return new THREE.LineSegments(
+      geometry,
+      new THREE.LineBasicMaterial({ color }),
+    );
   }
   private makeLabel(text: string, position: readonly number[]) {
     const canvas = document.createElement("canvas");
@@ -383,33 +434,84 @@ export class SceneController {
     line.computeLineDistances();
     return line;
   }
-  fit() {
+  private fitWithBasis(forward: THREE.Vector3, up: THREE.Vector3) {
     if (!this.display?.atoms.length) return;
+    forward.normalize();
+    up.addScaledVector(forward, -up.dot(forward)).normalize();
+    const right = new THREE.Vector3().crossVectors(forward, up).normalize();
     const box = new THREE.Box3();
-    this.display.atoms.forEach((a) =>
-      box.expandByPoint(new THREE.Vector3().fromArray(a.cartesian)),
+    this.display.atoms.forEach((atom) =>
+      box.expandByPoint(new THREE.Vector3().fromArray(atom.cartesian)),
     );
-    const center = box.getCenter(new THREE.Vector3()),
-      size = Math.max(box.getSize(new THREE.Vector3()).length(), 2);
+    const center = box.getCenter(new THREE.Vector3());
+    const corners: THREE.Vector3[] = [];
+    for (const x of [box.min.x, box.max.x])
+      for (const y of [box.min.y, box.max.y])
+        for (const z of [box.min.z, box.max.z])
+          corners.push(new THREE.Vector3(x, y, z).sub(center));
+    const halfWidth = Math.max(
+      1,
+      ...corners.map((corner) => Math.abs(corner.dot(right)) * 1.08),
+    );
+    const halfHeight = Math.max(
+      1,
+      ...corners.map((corner) => Math.abs(corner.dot(up)) * 1.08),
+    );
+    const halfDepth = Math.max(
+      1,
+      ...corners.map((corner) => Math.abs(corner.dot(forward)) * 1.08),
+    );
+    const aspect = Math.max(
+      0.01,
+      this.container.clientWidth / this.container.clientHeight,
+    );
+    const verticalFov = THREE.MathUtils.degToRad(this.perspective.fov);
+    const distance =
+      Math.max(
+        halfHeight / Math.tan(verticalFov / 2),
+        halfWidth / (Math.tan(verticalFov / 2) * aspect),
+      ) + halfDepth;
+    this.camera.up.copy(up);
+    this.camera.position.copy(center).addScaledVector(forward, -distance);
     this.controls.target.copy(center);
-    this.camera.position
-      .copy(center)
-      .add(new THREE.Vector3(size * 0.8, size * 0.55, size));
-    this.perspective.near = Math.max(0.01, size / 1000);
-    this.perspective.far = size * 100;
-    this.orthographic.left = -size * 0.55;
-    this.orthographic.right = size * 0.55;
-    this.orthographic.top = size * 0.55;
-    this.orthographic.bottom = -size * 0.55;
+    this.perspective.near = Math.max(0.01, distance - halfDepth * 1.5);
+    this.perspective.far = Math.max(
+      this.perspective.near + 1,
+      distance + halfDepth * 2,
+    );
+    const orthoHeight = Math.max(halfHeight, halfWidth / aspect);
+    this.orthographic.top = orthoHeight;
+    this.orthographic.bottom = -orthoHeight;
+    this.orthographic.left = -orthoHeight * aspect;
+    this.orthographic.right = orthoHeight * aspect;
+    this.orthographic.near = Math.max(0.01, distance - halfDepth * 1.5);
+    this.orthographic.far = Math.max(
+      this.orthographic.near + 1,
+      distance + halfDepth * 2,
+    );
     this.perspective.updateProjectionMatrix();
     this.orthographic.updateProjectionMatrix();
+    this.camera.lookAt(center);
     this.controls.update();
     this.render();
   }
-  center(atomId: number) {
-    const a = this.display?.atoms[atomId];
-    if (a) {
-      this.controls.target.fromArray(a.cartesian);
+  fit() {
+    const forward = this.controls.target.clone().sub(this.camera.position);
+    if (forward.lengthSq() < 1e-12) forward.set(-1, -1, -1);
+    this.fitWithBasis(forward, this.camera.up.clone());
+  }
+  orientAndFit(axis: CrystallographicAxis) {
+    if (!this.display?.cell) return;
+    const view = getCrystallographicView(this.display.cell, axis);
+    this.fitWithBasis(
+      new THREE.Vector3().fromArray(view.forward),
+      new THREE.Vector3().fromArray(view.up),
+    );
+  }
+  center(stableId: string) {
+    const atom = this.display?.atoms.find((item) => item.stableId === stableId);
+    if (atom) {
+      this.controls.target.fromArray(atom.cartesian);
       this.controls.update();
       this.render();
     }

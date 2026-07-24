@@ -60,7 +60,8 @@ C2 C .05 0 0
       c: { min: 0, max: 0 },
     });
     expect(display.bonds).toHaveLength(1);
-    expect(display.bonds[0].cellOffsetB).toEqual([1, 0, 0]);
+    expect(display.bonds[0].cellOffsetB).toEqual([0, 0, 0]);
+    expect(display.bonds[0].periodicShift).toEqual([0, 0, 0]);
     const contacts = findContacts(display, {
       elementA: "C",
       elementB: "C",
@@ -71,7 +72,7 @@ C2 C .05 0 0
     });
     expect(contacts).toHaveLength(1);
     expect(contacts[0].distance).toBeCloseTo(1);
-    expect(contacts[0].latticeShift).toEqual([1, 0, 0]);
+    expect(contacts[0].latticeShift).toEqual([0, 0, 0]);
   });
   it("uses periodic donor and acceptor images for hydrogen-bond geometry", () => {
     const structure = readCif(`data_hbond
@@ -136,7 +137,8 @@ C1 C2 1_555 1_455
     });
     expect(display.bonds).toHaveLength(1);
     expect(display.bonds[0].source).toBe("explicit");
-    expect(display.bonds[0].cellOffsetB).toEqual([-1, 0, 0]);
+    expect(display.bonds[0].cellOffsetB).toEqual([0, 0, 0]);
+    expect(display.bonds[0].periodicShift).toEqual([0, 0, 0]);
   });
   it("finds canonical contacts", () => {
     const s = readCif(cif),

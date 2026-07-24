@@ -6,7 +6,10 @@ import {
   type CrystalStructure,
   type DisplayStructure,
 } from "../../src/core/model";
-import { inferSourceBonds } from "../../src/core/pipeline";
+import {
+  calculateDisplayBounds,
+  inferSourceBonds,
+} from "../../src/core/pipeline";
 import { readCif, tokenizeCif } from "../../src/formats/cif";
 import { readXyz } from "../../src/formats/xyz";
 
@@ -44,6 +47,39 @@ C1 C 0 0 0
     expect(() => readXyz("20001\ntoo many\n")).toThrow(/20,000/);
   });
 
+  it("calculates bounds for accepted large displays without argument spreading", () => {
+    const atoms = Array.from({ length: 150_000 }, (_, instanceId) => ({
+      instanceId,
+      stableId: `large/${instanceId}@0,0,0`,
+      key: {
+        sourceAtomId: instanceId,
+        symmetryOperationId: 0,
+        cellOffset: [0, 0, 0] as const,
+      },
+      sourceAtomId: instanceId,
+      componentId: instanceId,
+      representativeSymmetryOperationId: 0,
+      symmetryOperationAliases: [0],
+      unwrapOffset: [0, 0, 0] as const,
+      componentTemplateId: instanceId,
+      componentReplica: [0, 0, 0] as const,
+      componentInstanceId: `${instanceId}@0,0,0`,
+      componentKind: "non-periodic" as const,
+      element: "C",
+      label: `C${instanceId}`,
+      cartesian: [
+        instanceId - 75_000,
+        instanceId % 17,
+        -(instanceId % 19),
+      ] as const,
+      occupancy: 1,
+    }));
+    expect(calculateDisplayBounds(atoms)).toEqual({
+      min: [-75_000, 0, -18],
+      max: [74_999, 16, 0],
+    });
+  });
+
   it("rejects excessive bond and contact pair workloads before iteration", () => {
     const atoms = Array.from({ length: 4_474 }, (_, id) => ({
       id,
@@ -71,8 +107,16 @@ C1 C 0 0 0
         symmetryOperationId: 0,
         cellOffset: [0, 0, 0] as const,
       },
+      stableId: `large/${atom.id}@0,0,0`,
       sourceAtomId: atom.id,
       componentId: atom.id,
+      representativeSymmetryOperationId: 0,
+      symmetryOperationAliases: [0],
+      unwrapOffset: [0, 0, 0] as const,
+      componentTemplateId: atom.id,
+      componentReplica: [0, 0, 0] as const,
+      componentInstanceId: `${atom.id}@0,0,0`,
+      componentKind: "non-periodic" as const,
       element: atom.element,
       label: atom.label,
       cartesian: atom.cartesian,
@@ -91,10 +135,20 @@ C1 C 0 0 0
       },
       warnings: [],
     };
-    expect(() =>
+    expect(
       findContacts(display, {
         elementA: "*",
         elementB: "*",
+        minimumDistance: 0,
+        maximumDistance: 1,
+        includeBonded: true,
+        intermolecularOnly: false,
+      }),
+    ).toHaveLength(10_000);
+    expect(() =>
+      findContacts(display, {
+        elementA: "N",
+        elementB: "N",
         minimumDistance: 0,
         maximumDistance: 1,
         includeBonded: true,

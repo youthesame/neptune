@@ -1,25 +1,47 @@
 import { create } from "zustand";
+import {
+  assignSelectedAtomColor,
+  assignSelectedComponentColor,
+  clearSelectedColors,
+  emptyColorOverrides,
+  pruneColorOverrides,
+} from "../core/colors";
 import type {
+  AtomColorOverrides,
+  ComponentColorOverrides,
   ContactResult,
   CrystalStructure,
+  DisorderFilter,
   DisplayStructure,
   PackingSettings,
+  PreparedStructure,
 } from "../core/model";
+import { showAllDisorder } from "../core/model";
 import { angle, distance, torsion } from "../core/math";
-import { buildDisplayStructure, defaultPacking } from "../core/pipeline";
+import { buildDisplayStructure } from "../core/pipeline";
+import type { CrystallographicAxis } from "../core/camera";
+
 export type DisplayPreset =
   "ball-and-stick" | "stick" | "space-filling" | "wireframe" | "atom-only";
 export type Tool = "select" | "distance" | "angle" | "torsion";
 export interface Measurement {
   readonly id: string;
   readonly type: "distance" | "angle" | "torsion";
-  readonly atomIds: readonly number[];
+  readonly atomIds: readonly string[];
   readonly value: number;
+}
+interface CameraAction {
+  readonly type: "fit" | "reset" | "center" | "orient";
+  readonly atomId?: string;
+  readonly axis?: CrystallographicAxis;
+  readonly nonce: number;
 }
 interface State {
   structure?: CrystalStructure;
+  prepared?: PreparedStructure;
   display?: DisplayStructure;
   packing?: PackingSettings;
+  disorderFilter: DisorderFilter;
   preset: DisplayPreset;
   projection: "perspective" | "orthographic";
   showHydrogen: boolean;
@@ -27,28 +49,50 @@ interface State {
   showAxes: boolean;
   showLabels: boolean;
   showContacts: boolean;
-  selected: number[];
+  selectedAtomIds: string[];
+  atomColorOverrides: AtomColorOverrides;
+  componentColorOverrides: ComponentColorOverrides;
   tool: Tool;
   measurements: Measurement[];
   contacts: ContactResult[];
   loading?: string;
   error?: string;
-  rightTab: "display" | "packing" | "analyze" | "selection";
+  rightTab: "display" | "packing" | "analyze" | "compare";
+  selectionEditing: boolean;
+  inspectorOpen: boolean;
+  structureInfoOpen: boolean;
   theme: "dark" | "light";
-  cameraAction?: {
-    type: "fit" | "reset" | "center";
-    atomId?: number;
-    nonce: number;
-  };
-  setStructure: (s: CrystalStructure) => void;
-  setPacking: (p: PackingSettings) => void;
-  set: (p: Partial<State>) => void;
-  select: (id: number, toggle: boolean) => void;
-  pickAtom: (id: number, toggle: boolean) => void;
+  cameraAction?: CameraAction;
+  setStructureData: (
+    structure: CrystalStructure,
+    prepared: PreparedStructure,
+    display: DisplayStructure,
+  ) => void;
+  setPacking: (packing: PackingSettings) => void;
+  setDisorderFilter: (filter: DisorderFilter) => void;
+  set: (patch: Partial<State>) => void;
+  select: (stableId: string, toggle: boolean) => void;
+  pickAtom: (instanceId: number, toggle: boolean) => void;
   clearSelection: () => void;
-  requestCamera: (type: "fit" | "reset" | "center", atomId?: number) => void;
+  applySelectedAtomColor: (color: string) => void;
+  applySelectedComponentColor: (color: string) => void;
+  clearSelectedColors: () => void;
+  resetColors: () => void;
+  requestCamera: (
+    type: CameraAction["type"],
+    value?: string | CrystallographicAxis,
+  ) => void;
 }
+
+const rebuild = (
+  structure: CrystalStructure,
+  prepared: PreparedStructure,
+  packing: PackingSettings,
+  disorderFilter: DisorderFilter,
+) => buildDisplayStructure(structure, prepared, packing, disorderFilter);
+
 export const useAppStore = create<State>((set, get) => ({
+  disorderFilter: showAllDisorder,
   preset: "ball-and-stick",
   projection: "perspective",
   showHydrogen: true,
@@ -56,34 +100,49 @@ export const useAppStore = create<State>((set, get) => ({
   showAxes: true,
   showLabels: false,
   showContacts: true,
-  selected: [],
+  selectedAtomIds: [],
+  atomColorOverrides: emptyColorOverrides.atomColorOverrides,
+  componentColorOverrides: emptyColorOverrides.componentColorOverrides,
   tool: "select",
   measurements: [],
   contacts: [],
   rightTab: "display",
+  selectionEditing: false,
+  inspectorOpen: false,
+  structureInfoOpen: false,
   theme: "dark",
-  setStructure: (structure) => {
-    const packing = defaultPacking(structure);
+  setStructureData: (structure, prepared, display) => {
+    const packing = display.packing;
     set({
       structure,
+      prepared,
       packing,
-      display: buildDisplayStructure(structure, packing),
-      selected: [],
+      disorderFilter: showAllDisorder,
+      display,
+      selectedAtomIds: [],
+      atomColorOverrides: {},
+      componentColorOverrides: {},
       measurements: [],
       contacts: [],
       error: undefined,
+      structureInfoOpen: false,
+      selectionEditing: false,
       cameraAction: { type: "fit", nonce: Date.now() },
     });
   },
   setPacking: (packing) => {
-    const structure = get().structure;
-    if (!structure) return;
+    const { structure, prepared, disorderFilter } = get();
+    if (!structure || !prepared) return;
     try {
-      const display = buildDisplayStructure(structure, packing);
+      const display = rebuild(structure, prepared, packing, disorderFilter);
+      const colors = pruneColorOverrides(get(), display.atoms);
+      const liveIds = new Set(display.atoms.map((atom) => atom.stableId));
       set({
         packing,
         display,
-        selected: [],
+        selectedAtomIds: get().selectedAtomIds.filter((id) => liveIds.has(id)),
+        atomColorOverrides: colors.atomColorOverrides,
+        componentColorOverrides: colors.componentColorOverrides,
         measurements: [],
         contacts: [],
         error: undefined,
@@ -93,28 +152,51 @@ export const useAppStore = create<State>((set, get) => ({
       set({ error: (error as Error).message });
     }
   },
-  set: (p) => set(p),
-  select: (id, toggle) =>
-    set((s) => ({
-      selected: toggle
-        ? s.selected.includes(id)
-          ? s.selected.filter((x) => x !== id)
-          : [...s.selected, id]
-        : [id],
+  setDisorderFilter: (disorderFilter) => {
+    const { structure, prepared, packing } = get();
+    if (!structure || !prepared || !packing) return;
+    try {
+      const display = rebuild(structure, prepared, packing, disorderFilter);
+      const liveIds = new Set(display.atoms.map((atom) => atom.stableId));
+      const colors = pruneColorOverrides(get(), display.atoms);
+      set({
+        disorderFilter,
+        display,
+        selectedAtomIds: get().selectedAtomIds.filter((id) => liveIds.has(id)),
+        atomColorOverrides: colors.atomColorOverrides,
+        componentColorOverrides: colors.componentColorOverrides,
+        contacts: [],
+        error: undefined,
+      });
+    } catch (error) {
+      set({ error: (error as Error).message });
+    }
+  },
+  set: (patch) => set(patch),
+  select: (stableId, toggle) =>
+    set((state) => ({
+      selectedAtomIds: toggle
+        ? state.selectedAtomIds.includes(stableId)
+          ? state.selectedAtomIds.filter((id) => id !== stableId)
+          : [...state.selectedAtomIds, stableId]
+        : [stableId],
     })),
-  pickAtom: (id, toggle) => {
+  pickAtom: (instanceId, toggle) => {
     const state = get();
+    const atom = state.display?.atoms[instanceId];
+    if (!atom) return;
     if (state.tool === "select") {
-      state.select(id, toggle);
+      state.select(atom.stableId, toggle);
       return;
     }
     const required = { distance: 2, angle: 3, torsion: 4 }[state.tool];
-    const picks = [...state.selected, id].slice(-required);
-    set({ selected: picks });
+    const picks = [...state.selectedAtomIds, atom.stableId].slice(-required);
+    set({ selectedAtomIds: picks });
     if (picks.length !== required || !state.display) return;
-    const points = picks.map(
-      (atomId) => state.display!.atoms[atomId].cartesian,
+    const byId = new Map(
+      state.display.atoms.map((item) => [item.stableId, item]),
     );
+    const points = picks.map((id) => byId.get(id)!.cartesian);
     const result =
       state.tool === "distance"
         ? distance(points[0], points[1])
@@ -133,10 +215,44 @@ export const useAppStore = create<State>((set, get) => ({
         },
       ],
       tool: "select",
-      selected: picks,
+      selectedAtomIds: picks,
     });
   },
-  clearSelection: () => set({ selected: [] }),
-  requestCamera: (type, atomId) =>
-    set({ cameraAction: { type, atomId, nonce: Date.now() } }),
+  clearSelection: () => set({ selectedAtomIds: [], selectionEditing: false }),
+  applySelectedAtomColor: (color) =>
+    set((state) => ({
+      atomColorOverrides: assignSelectedAtomColor(
+        state.atomColorOverrides,
+        state.selectedAtomIds,
+        color,
+      ),
+    })),
+  applySelectedComponentColor: (color) => {
+    const state = get();
+    if (!state.display) return;
+    set({
+      componentColorOverrides: assignSelectedComponentColor(
+        state.componentColorOverrides,
+        state.display.atoms,
+        state.selectedAtomIds,
+        color,
+      ),
+    });
+  },
+  clearSelectedColors: () => {
+    const state = get();
+    if (!state.display) return;
+    set(clearSelectedColors(state, state.display.atoms, state.selectedAtomIds));
+  },
+  resetColors: () =>
+    set({ atomColorOverrides: {}, componentColorOverrides: {} }),
+  requestCamera: (type, value) =>
+    set({
+      cameraAction: {
+        type,
+        atomId: type === "center" ? value : undefined,
+        axis: type === "orient" ? (value as CrystallographicAxis) : undefined,
+        nonce: Date.now(),
+      },
+    }),
 }));

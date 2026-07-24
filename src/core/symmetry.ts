@@ -78,6 +78,8 @@ export function parseSymmetryOperation(
   }
   return {
     id,
+    sourceOrdinal: id + 1,
+    sourceOrdinalAliases: [id + 1],
     rotation,
     translation: parsed.map(
       (p) => p.constant,
@@ -101,26 +103,34 @@ export const wrapFractional = (f: Vec3): Vec3 => [
 export function deduplicateOperations(
   ops: readonly SymmetryOperation[],
 ): SymmetryOperation[] {
-  const seen = new Set<string>();
-  const result: SymmetryOperation[] = [];
-  for (const op of ops) {
-    const key = `${op.rotation.join(",")}|${op.translation
+  const byKey = new Map<string, SymmetryOperation>();
+  const keyFor = (op: SymmetryOperation) =>
+    `${op.rotation.join(",")}|${op.translation
       .map((r) => ((rationalNumber(r) % 1) + 1) % 1)
       .map((v) => v.toFixed(9))
       .join(",")}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      result.push({ ...op, id: result.length });
-    }
+  for (const op of ops) {
+    const key = keyFor(op);
+    const existing = byKey.get(key);
+    if (!existing) byKey.set(key, op);
+    else
+      byKey.set(key, {
+        ...existing,
+        sourceOrdinalAliases: [
+          ...new Set([
+            ...existing.sourceOrdinalAliases,
+            ...op.sourceOrdinalAliases,
+          ]),
+        ].sort((a, b) => a - b),
+      });
   }
-  const identity = parseSymmetryOperation("x,y,z");
-  if (
-    !result.some(
-      (o) =>
-        o.rotation.every((v, i) => v === identity.rotation[i]) &&
-        o.translation.every((r) => r.numerator === 0),
-    )
-  )
-    result.unshift(identity);
-  return result.map((o, id) => ({ ...o, id }));
+  const identity = {
+    ...parseSymmetryOperation("x,y,z"),
+    sourceOrdinal: 0,
+    sourceOrdinalAliases: [],
+  };
+  if (!byKey.has(keyFor(identity))) byKey.set(keyFor(identity), identity);
+  return [...byKey.values()]
+    .sort((a, b) => a.sourceOrdinal - b.sourceOrdinal)
+    .map((operation, id) => ({ ...operation, id }));
 }

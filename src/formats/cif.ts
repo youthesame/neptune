@@ -214,7 +214,10 @@ export function parseCif(text: string): CifBlock[] {
   return blocks;
 }
 
-const missing = (v?: string) => v === undefined || v === "." || v === "?";
+const missing = (v?: string) =>
+  v === undefined || v.trim() === "" || v === "." || v === "?";
+const optionalText = (v?: string): string | undefined =>
+  missing(v) ? undefined : v!.trim();
 export function cifNumber(value: string | undefined): number | undefined {
   if (missing(value)) return undefined;
   const cleaned = value!.replace(/\((\d+)\)(?=e[+-]?\d+$|$)/i, "");
@@ -351,8 +354,10 @@ export function readCif(
       cartesian,
       occupancy,
       formalCharge: cifNumber(valueOf(row, "_atom_site_charge")),
-      disorderAssembly: valueOf(row, "_atom_site_disorder_assembly"),
-      disorderGroup: valueOf(row, "_atom_site_disorder_group"),
+      disorderAssembly: optionalText(
+        valueOf(row, "_atom_site_disorder_assembly"),
+      ),
+      disorderGroup: optionalText(valueOf(row, "_atom_site_disorder_group")),
       bIso: cifNumber(
         valueOf(row, "_atom_site_b_iso_or_equiv", "_atom_site_u_iso_or_equiv"),
       ),
@@ -401,23 +406,32 @@ export function readCif(
       b = valueOf(row, "_geom_bond_atom_site_label_2");
     const aa = a ? labelMap.get(a) : undefined,
       bb = b ? labelMap.get(b) : undefined;
-    if (aa?.length === 1 && bb?.length === 1)
-      bonds.push({
-        id: bonds.length,
-        atomA: aa[0],
-        atomB: bb[0],
-        order: parseBondOrder(valueOf(row, "_geom_bond_type")),
-        source: "cif",
-        symmetryA: parseBondSiteSymmetry(
-          valueOf(row, "_geom_bond_site_symmetry_1"),
-          symmetryOperations,
-        ),
-        symmetryB: parseBondSiteSymmetry(
-          valueOf(row, "_geom_bond_site_symmetry_2"),
-          symmetryOperations,
-        ),
-      });
-    else
+    if (aa?.length === 1 && bb?.length === 1) {
+      try {
+        bonds.push({
+          id: bonds.length,
+          atomA: aa[0],
+          atomB: bb[0],
+          order: parseBondOrder(valueOf(row, "_geom_bond_type")),
+          source: "cif",
+          symmetryA: parseBondSiteSymmetry(
+            valueOf(row, "_geom_bond_site_symmetry_1"),
+            symmetryOperations,
+          ),
+          symmetryB: parseBondSiteSymmetry(
+            valueOf(row, "_geom_bond_site_symmetry_2"),
+            symmetryOperations,
+          ),
+          reportedDistance: cifNumber(valueOf(row, "_geom_bond_distance")),
+        });
+      } catch (error) {
+        warnings.push({
+          severity: "warning",
+          category: "source",
+          message: `Ignored CIF bond ${a}–${b}: ${(error as Error).message}`,
+        });
+      }
+    } else
       warnings.push({
         severity: "warning",
         category: "source",
@@ -465,13 +479,16 @@ function parseBondSiteSymmetry(
   if (!value || missing(value) || value === "1_555") return undefined;
   const match = value.match(/^(\d+)(?:_([0-9])([0-9])([0-9]))?$/);
   if (!match) throw new Error(`Invalid CIF bond symmetry code: ${value}`);
+  const operationOrdinal = Number(match[1]);
   const operation = operations.find(
-    (candidate) => candidate.id === Number(match[1]) - 1,
+    (candidate) =>
+      candidate.sourceOrdinal === operationOrdinal ||
+      candidate.sourceOrdinalAliases.includes(operationOrdinal),
   );
   if (!operation)
     throw new Error(`CIF bond symmetry operation is out of range: ${value}`);
   return {
-    operationId: operation.id,
+    operationOrdinal,
     cellOffset: match[2]
       ? ([
           Number(match[2]) - 5,
