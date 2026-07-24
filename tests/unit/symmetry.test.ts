@@ -3,6 +3,7 @@ import { createCell } from "../../src/core/math";
 import {
   applySymmetry,
   deduplicateOperations,
+  isIdentityOperation,
   parseSymmetryOperation,
 } from "../../src/core/symmetry";
 describe("symmetry", () => {
@@ -22,6 +23,10 @@ describe("symmetry", () => {
       parseSymmetryOperation("x+1,y,z"),
     ]);
     expect(ops).toHaveLength(1);
+    expect(isIdentityOperation(parseSymmetryOperation("x+1,y-2,z"))).toBe(true);
+    expect(isIdentityOperation(parseSymmetryOperation("x+1/2,y,z"))).toBe(
+      false,
+    );
   });
   it("rejects a metric-incompatible operation", () =>
     expect(() =>

@@ -1,5 +1,43 @@
 import { expect, test, type Page } from "@playwright/test";
 
+declare const Buffer: { from(input: string): never };
+
+function slowMultiBlockCif() {
+  const atoms = Array.from(
+    { length: 20_000 },
+    (_, index) => `C${index + 1} C .1 .2 .3`,
+  ).join("\n");
+  return `data_first
+_cell_length_a 10
+_cell_length_b 10
+_cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+${atoms}
+data_second
+_cell_length_a 10
+_cell_length_b 10
+_cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+O1 O .1 .2 .3
+`;
+}
+
 function collectFailures(page: Page) {
   const failures: string[] = [];
   page.on("console", (message) => {
@@ -210,8 +248,145 @@ test("runs first-class contact presets and exposes editable criteria", async ({
   await page.getByLabel("Element B").fill("Cl");
   await page.getByLabel("Minimum (Å)").fill("2");
   await page.getByLabel("Maximum (Å)").fill("4");
+  await page.getByLabel("Bonded pairs").selectOption("all");
+  await page.getByLabel("Molecular relation").selectOption("all");
   await page.getByRole("button", { name: /Run pair analysis/ }).click();
   await expect(page.locator(".contact-results button").first()).toBeVisible();
+});
+
+test("prunes selection-backed contact sides after structure replacement", async ({
+  page,
+}) => {
+  await openSodiumChloride(page);
+  await page.getByRole("button", { name: "Structure information" }).click();
+  const dialog = page.getByRole("dialog", { name: "Structure information" });
+  await dialog.locator(".atom-info-table tbody tr").first().click();
+  await page
+    .getByRole("button", { name: "Close structure information" })
+    .click();
+  await page.getByRole("tab", { name: "Analyze" }).click();
+  await page.getByRole("radio", { name: "Arbitrary pair" }).click();
+  await page.getByRole("button", { name: "Use selection as side A" }).click();
+  await expect(page.getByText(/Side A: 1 selected atom/)).toBeVisible();
+
+  await page
+    .locator('input[type="file"]')
+    .first()
+    .setInputFiles("tests/e2e/synthetic-molecule.cif");
+  await expect(
+    page.getByRole("application", { name: /Interactive 3D view/ }),
+  ).toHaveAttribute("data-atom-count", "2");
+  await expect(page.getByText(/Side A:\s*\*; Side B:/)).toBeVisible();
+  await page.getByLabel("Minimum (Å)").fill("0");
+  await page.getByLabel("Maximum (Å)").fill("5");
+  await page.getByLabel("Bonded pairs").selectOption("all");
+  await page.getByLabel("Molecular relation").selectOption("all");
+  await page.getByRole("button", { name: /Run pair analysis/ }).click();
+  await expect(page.getByText("Results").last()).toBeVisible();
+});
+
+test("aborts normal multi-block and multi-model loads when prompts are canceled", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const input = page.locator('input[type="file"]').first();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await input.setInputFiles("tests/e2e/multi-block.cif");
+  await expect(
+    page.getByRole("heading", { name: /Inspect crystal structures/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("application", { name: /Interactive 3D view/ }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await openSodiumChloride(page);
+  const viewer = page.getByRole("application", { name: /Interactive 3D view/ });
+  const activeLabel = await viewer.getAttribute("aria-label");
+  const activeAtomCount = await viewer.getAttribute("data-atom-count");
+
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await input.setInputFiles("tests/e2e/multi-block.cif");
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(viewer).toHaveAttribute("aria-label", activeLabel!);
+  await expect(viewer).toHaveAttribute("data-atom-count", activeAtomCount!);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await input.setInputFiles("tests/e2e/multi-model.pdb");
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(viewer).toHaveAttribute("aria-label", activeLabel!);
+  await expect(viewer).toHaveAttribute("data-atom-count", activeAtomCount!);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("suppresses a stale multi-block prompt when a newer file load starts", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const prompts: string[] = [];
+  page.on("dialog", async (dialog) => {
+    prompts.push(dialog.message());
+    await dialog.dismiss();
+  });
+  const input = page.locator('input[type="file"]').first();
+  await input.setInputFiles({
+    name: "slow-multi-block.cif",
+    mimeType: "chemical/x-cif",
+    buffer: Buffer.from(slowMultiBlockCif()),
+  });
+  await input.setInputFiles("tests/e2e/synthetic-molecule.cif");
+
+  const viewer = page.getByRole("application", {
+    name: /Interactive 3D view/,
+  });
+  await expect(viewer).toHaveAttribute("data-atom-count", "2");
+  await expect(
+    page.getByText("synthetic-molecule.cif", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(prompts).toEqual([]);
+});
+
+test("clears stale loading when a newer oversized file is rejected", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const prompts: string[] = [];
+  page.on("dialog", async (dialog) => {
+    prompts.push(dialog.message());
+    await dialog.dismiss();
+  });
+  const input = page.locator('input[type="file"]').first();
+  await input.setInputFiles({
+    name: "slow-multi-block.cif",
+    mimeType: "chemical/x-cif",
+    buffer: Buffer.from(slowMultiBlockCif()),
+  });
+  await input.evaluate((element) => {
+    const oversized = new File(["x"], "oversized.cif", {
+      type: "chemical/x-cif",
+    });
+    Object.defineProperty(oversized, "size", {
+      value: 20 * 1024 * 1024 + 1,
+    });
+    const transfer = new DataTransfer();
+    transfer.items.add(oversized);
+    (element as HTMLInputElement).files = transfer.files;
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Files larger than 20 MiB are not supported",
+  );
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: /Inspect crystal structures/ }),
+  ).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(prompts).toEqual([]);
 });
 
 test("toggles multiple selections and keeps style and color overrides independent", async ({
@@ -324,6 +499,73 @@ test("renders colored axes and visible selection rims in every style and theme",
       });
     }
   }
+});
+
+test("supports one-finger touch rotation and tap selection", async ({
+  page,
+}) => {
+  await openSodiumChloride(page);
+  const viewer = page.getByRole("application", { name: /Interactive 3D view/ });
+  const canvas = viewer.locator("canvas");
+  const box = (await canvas.boundingBox())!;
+  const projections = await jsonAttribute<number[][]>(
+    viewer,
+    "data-structure-projection",
+  );
+  const tap = {
+    x: box.x + ((projections[0][0] + 1) * box.width) / 2,
+    y: box.y + ((1 - projections[0][1]) * box.height) / 2,
+  };
+  const dispatchTouch = async (
+    type: "pointerdown" | "pointermove" | "pointerup",
+    pointerId: number,
+    point: { x: number; y: number },
+  ) =>
+    canvas.dispatchEvent(type, {
+      pointerType: "touch",
+      pointerId,
+      isPrimary: true,
+      button: 0,
+      buttons: type === "pointerup" ? 0 : 1,
+      clientX: point.x,
+      clientY: point.y,
+      bubbles: true,
+      cancelable: true,
+    });
+
+  await dispatchTouch("pointerdown", 41, tap);
+  await dispatchTouch("pointerup", 41, tap);
+  await expect(viewer).toHaveAttribute("data-selected-count", "1");
+
+  const initialCamera = await viewer.getAttribute("data-camera-position");
+  const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const end = { x: start.x + 90, y: start.y + 55 };
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: start.x, y: start.y, id: 42 }],
+  });
+  for (let step = 1; step <= 8; step++)
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [
+        {
+          x: start.x + ((end.x - start.x) * step) / 8,
+          y: start.y + ((end.y - start.y) * step) / 8,
+          id: 42,
+        },
+      ],
+    });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await page.waitForTimeout(50);
+  await expect(viewer).not.toHaveAttribute(
+    "data-camera-position",
+    initialCamera!,
+  );
+  await expect(viewer).toHaveAttribute("data-selected-count", "1");
 });
 
 test("uses trackball drag and constrains Shift drag to the view plane", async ({
@@ -643,6 +885,47 @@ test("compares multiple local CIFs without replacing the active structure", asyn
   });
   await expect(table).toBeVisible();
   await expect(table.locator("tbody tr").nth(1)).toContainText("100.00");
+
+  await page
+    .locator('input[type="file"][multiple]')
+    .setInputFiles("tests/e2e/synthetic-molecule.cif");
+  await expect(page.getByText("synthetic-molecule.cif")).toHaveCount(3);
+  await expect(table).toHaveCount(0);
+  await expect(page.getByLabel("Best candidate score")).toHaveCount(0);
+  await page.getByRole("button", { name: "Compare local packing" }).click();
+  await expect(table).toBeVisible();
+
+  await page.locator('input[name="comparison-reference"]').nth(1).click();
+  await expect(table).toHaveCount(0);
+  await expect(page.getByLabel("Best candidate score")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Compare local packing" }).click();
+  await expect(table).toBeVisible();
+  await page.getByLabel("Neighbor count").fill("13");
+  await expect(table).toHaveCount(0);
+  await expect(page.getByLabel("Best candidate score")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Compare local packing" }).click();
+  await expect(table).toBeVisible();
+  await page.getByLabel("Include hydrogen").uncheck();
+  await expect(table).toHaveCount(0);
+  await expect(page.getByLabel("Best candidate score")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Compare local packing" }).click();
+  await page
+    .getByRole("button", {
+      name: "Remove synthetic-molecule.cif from comparison",
+    })
+    .nth(1)
+    .click();
+  await expect(page.getByText("synthetic-molecule.cif")).toHaveCount(2);
+  await expect(
+    page.locator('input[name="comparison-reference"]:checked'),
+  ).toHaveCount(1);
+  await page.waitForTimeout(300);
+  await expect(table).toHaveCount(0);
+  await expect(page.getByLabel("Best candidate score")).toHaveCount(0);
+
   await page.getByRole("tab", { name: "Display" }).click();
   await page.getByRole("tab", { name: "Compare" }).click();
   await expect(page.getByText("synthetic-molecule.cif")).toHaveCount(2);
@@ -651,6 +934,90 @@ test("compares multiple local CIFs without replacing the active structure", asyn
       /not a probability, polymorph classifier, or CCDC packing similarity/,
     ),
   ).toBeVisible();
+});
+
+test("uses and persists the active comparison disorder filter", async ({
+  page,
+}) => {
+  await openSodiumChloride(page);
+  await page.getByRole("tab", { name: "Compare" }).click();
+  await page
+    .locator('input[type="file"][multiple]')
+    .setInputFiles([
+      "tests/e2e/synthetic-disorder.cif",
+      "tests/e2e/synthetic-disorder.cif",
+    ]);
+  await expect(page.getByText("synthetic-disorder.cif")).toHaveCount(2);
+  await page.getByRole("button", { name: "Compare local packing" }).click();
+  const table = page.getByRole("table", {
+    name: /Neptune local packing fingerprint score/,
+  });
+  await expect(table.locator("tbody tr").nth(1)).toContainText("100.00");
+
+  const entries = page.locator(".comparison-entry");
+  await entries.nth(0).getByRole("button", { name: "View" }).click();
+  await page.getByRole("tab", { name: "Analyze" }).click();
+  await page.getByText("Group 2").locator("..").getByRole("checkbox").uncheck();
+  await expect(
+    page.getByRole("application", { name: /Interactive 3D view/ }),
+  ).toHaveAttribute("data-atom-count", "2");
+
+  await page.getByRole("tab", { name: "Compare" }).click();
+  await expect(table).toHaveCount(0);
+  await page.getByRole("button", { name: "Compare local packing" }).click();
+  await expect(table.locator("tbody tr").nth(1)).toContainText("N/A");
+  await expect(table.locator("tbody tr").nth(1)).toContainText("incompatible");
+
+  await entries.nth(1).getByRole("button", { name: "View" }).click();
+  await expect(
+    page.getByRole("application", { name: /Interactive 3D view/ }),
+  ).toHaveAttribute("data-atom-count", "3");
+  await entries.nth(0).getByRole("button", { name: "View" }).click();
+  await expect(
+    page.getByRole("application", { name: /Interactive 3D view/ }),
+  ).toHaveAttribute("data-atom-count", "2");
+});
+
+test("selects a CIF data block before adding a comparison entry", async ({
+  page,
+}) => {
+  await openSodiumChloride(page);
+  await page.getByRole("tab", { name: "Compare" }).click();
+  const file = "tests/e2e/multi-block.cif";
+  const input = page.locator('input[type="file"][multiple]');
+
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await input.setInputFiles(file);
+  await page.waitForTimeout(100);
+  await expect(page.getByText("multi-block.cif")).toHaveCount(0);
+
+  page.once("dialog", (dialog) => dialog.accept("second"));
+  await input.setInputFiles(file);
+  const entry = page.locator(".comparison-entry").filter({
+    hasText: "multi-block.cif",
+  });
+  await expect(entry).toBeVisible();
+  await entry.getByRole("button", { name: "View" }).click();
+  await expect(
+    page.getByRole("application", { name: /Interactive 3D view/ }),
+  ).toHaveAttribute("data-atom-count", "2");
+});
+
+test("serializes overlapping comparison additions at the collection limit", async ({
+  page,
+}) => {
+  await openSodiumChloride(page);
+  await page.getByRole("tab", { name: "Compare" }).click();
+  const input = page.locator('input[type="file"][multiple]');
+  const file = "tests/e2e/synthetic-molecule.cif";
+  await input.setInputFiles(Array.from({ length: 19 }, () => file));
+  await expect(page.getByText("synthetic-molecule.cif")).toHaveCount(19);
+
+  await Promise.all([input.setInputFiles(file), input.setInputFiles(file)]);
+  await expect(page.getByText("synthetic-molecule.cif")).toHaveCount(20);
+  await expect(page.getByRole("alert")).toContainText(
+    "limited to 20 structures",
+  );
 });
 
 test("reports periodic-network references as unavailable", async ({ page }) => {

@@ -81,6 +81,8 @@ export interface SourceBond {
   readonly source: "cif" | "pdb";
   readonly symmetryA?: BondSiteSymmetry;
   readonly symmetryB?: BondSiteSymmetry;
+  /** Integer translation added to atom B for an inferred periodic source bond. */
+  readonly periodicShift?: Int3;
   readonly reportedDistance?: number;
 }
 
@@ -184,6 +186,7 @@ export interface DisplayAtom {
   readonly componentReplica: Int3;
   readonly componentInstanceId: string;
   readonly componentKind: ComponentKind;
+  readonly componentNetworkRank?: 0 | 1 | 2 | 3;
   readonly element: string;
   readonly label: string;
   readonly fractional?: Vec3;

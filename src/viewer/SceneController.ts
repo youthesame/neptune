@@ -38,6 +38,7 @@ import {
 
 interface PointerGesture {
   pointerId: number;
+  pointerType: string;
   startX: number;
   startY: number;
   previousX: number;
@@ -59,6 +60,34 @@ const DEFAULT_UP = new THREE.Vector3(0, 1, 0);
 
 const isHydrogen = (atom: Pick<DisplayAtom, "element">) =>
   atom.element === "H" || atom.element === "D";
+
+export function groupAtomsByElement(
+  atoms: readonly DisplayAtom[],
+): Map<string, DisplayAtom[]> {
+  const groups = new Map<string, DisplayAtom[]>();
+  for (const atom of atoms) {
+    const group = groups.get(atom.element);
+    if (group) group.push(atom);
+    else groups.set(atom.element, [atom]);
+  }
+  return groups;
+}
+
+export function calculateAtomFitPadding(
+  atoms: readonly DisplayAtom[],
+  preset: AtomDisplayStyle,
+  atomStyleOverrides: AtomStyleOverrides,
+): number {
+  let padding = 0.6;
+  for (const atom of atoms) {
+    const radius = effectiveAtomRadius(
+      atom,
+      effectiveAtomStyle(atom.stableId, preset, atomStyleOverrides),
+    );
+    if (radius > padding) padding = radius;
+  }
+  return padding;
+}
 
 export class SceneController {
   readonly renderer: THREE.WebGLRenderer;
@@ -151,7 +180,7 @@ export class SceneController {
     this.controls.enableDamping = false;
     this.controls.rotateSpeed = -1;
     this.controls.mouseButtons.LEFT = null;
-    this.controls.touches.ONE = null;
+    this.controls.touches.ONE = THREE.TOUCH.ROTATE;
     this.controls.enablePan = true;
     this.controls.enableZoom = true;
     this.controls.addEventListener("change", () => this.render());
@@ -172,13 +201,26 @@ export class SceneController {
   }
 
   private pointerDown = (event: PointerEvent) => {
-    if (
-      this.gesture ||
-      !event.isPrimary ||
-      event.pointerType === "touch" ||
-      event.button !== 0
-    )
+    if (event.pointerType === "touch") {
+      if (this.gesture) {
+        this.gesture.pickOnClick = false;
+        return;
+      }
+      this.gesture = {
+        pointerId: event.pointerId,
+        pointerType: event.pointerType,
+        startX: event.clientX,
+        startY: event.clientY,
+        previousX: event.clientX,
+        previousY: event.clientY,
+        maxDistanceSquared: 0,
+        action: "noop",
+        pickOnClick: true,
+        lasso: [],
+      };
       return;
+    }
+    if (this.gesture || !event.isPrimary || event.button !== 0) return;
     const action = routeLeftDrag({
       shift: event.shiftKey,
       meta: event.metaKey,
@@ -188,6 +230,7 @@ export class SceneController {
     const point = this.canvasPoint(event);
     this.gesture = {
       pointerId: event.pointerId,
+      pointerType: event.pointerType,
       startX: event.clientX,
       startY: event.clientY,
       previousX: event.clientX,
@@ -207,10 +250,11 @@ export class SceneController {
   private pointerMove = (event: PointerEvent) => {
     const gesture = this.gesture;
     if (!gesture || event.pointerId !== gesture.pointerId) {
-      if (!this.gesture) this.options.onHover(this.raycast(event));
+      if (!this.gesture && event.pointerType !== "touch")
+        this.options.onHover(this.raycast(event));
       return;
     }
-    event.stopImmediatePropagation();
+    if (gesture.pointerType !== "touch") event.stopImmediatePropagation();
     const totalX = event.clientX - gesture.startX;
     const totalY = event.clientY - gesture.startY;
     gesture.maxDistanceSquared = Math.max(
@@ -237,7 +281,7 @@ export class SceneController {
   private pointerUp = (event: PointerEvent) => {
     const gesture = this.gesture;
     if (!gesture || event.pointerId !== gesture.pointerId) return;
-    event.stopImmediatePropagation();
+    if (gesture.pointerType !== "touch") event.stopImmediatePropagation();
     if (gesture.action === "lasso") {
       const points = gesture.lasso;
       if (isUsableLasso(points))
@@ -262,15 +306,16 @@ export class SceneController {
     }
   };
   private clearGesture() {
-    const pointerId = this.gesture?.pointerId;
+    const gesture = this.gesture;
     this.gesture = undefined;
     this.trackballPrevious = undefined;
     this.options.onLasso(undefined);
     if (
-      pointerId !== undefined &&
-      this.renderer.domElement.hasPointerCapture(pointerId)
+      gesture?.pointerType !== "touch" &&
+      gesture?.pointerId !== undefined &&
+      this.renderer.domElement.hasPointerCapture(gesture.pointerId)
     )
-      this.renderer.domElement.releasePointerCapture(pointerId);
+      this.renderer.domElement.releasePointerCapture(gesture.pointerId);
   }
   private canvasPoint(event: PointerEvent): CanvasPoint {
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -537,19 +582,13 @@ export class SceneController {
     this.structureRadius = box.isEmpty()
       ? 5
       : Math.max(1, box.getBoundingSphere(new THREE.Sphere()).radius);
-    this.fitPadding = Math.max(
-      0.6,
-      ...this.visibleAtoms.map((atom) =>
-        effectiveAtomRadius(
-          atom,
-          effectiveAtomStyle(atom.stableId, preset, atomStyleOverrides),
-        ),
-      ),
+    this.fitPadding = calculateAtomFitPadding(
+      this.visibleAtoms,
+      preset,
+      atomStyleOverrides,
     );
 
-    const groups = new Map<string, DisplayAtom[]>();
-    for (const atom of this.visibleAtoms)
-      groups.set(atom.element, [...(groups.get(atom.element) ?? []), atom]);
+    const groups = groupAtomsByElement(this.visibleAtoms);
     const geometry = new THREE.SphereGeometry(1, 24, 16);
     for (const [element, atoms] of groups) {
       const el = getElement(element);
@@ -656,14 +695,10 @@ export class SceneController {
   ) {
     this.preset = preset;
     this.atomStyleOverrides = atomStyleOverrides;
-    this.fitPadding = Math.max(
-      0.6,
-      ...this.visibleAtoms.map((atom) =>
-        effectiveAtomRadius(
-          atom,
-          effectiveAtomStyle(atom.stableId, preset, atomStyleOverrides),
-        ),
-      ),
+    this.fitPadding = calculateAtomFitPadding(
+      this.visibleAtoms,
+      preset,
+      atomStyleOverrides,
     );
     const dummy = new THREE.Object3D();
     for (const { mesh, atoms } of this.atomBatches) {

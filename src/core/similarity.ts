@@ -1,10 +1,12 @@
 import { getElement } from "./elements";
 import { add, dot, matVec, norm, scale, sub } from "./math";
 import type {
+  ComponentSite,
   DisorderFilter,
   Int3,
   Mat3,
   PackingSimilarityResult,
+  PeriodicBond,
   PreparedComparisonStructure,
   Vec3,
 } from "./model";
@@ -50,6 +52,62 @@ const visibility = (
   const groups = filter.visibleGroupsByAssembly[key];
   return !groups || groups.includes(group);
 };
+const intAdd = (a: Int3, b: Int3): Int3 => [
+  a[0] + b[0],
+  a[1] + b[1],
+  a[2] + b[2],
+];
+const intNeg = (a: Int3): Int3 => [-a[0] || 0, -a[1] || 0, -a[2] || 0];
+const intEqual = (a: Int3, b: Int3) =>
+  a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+
+function activeFragments(
+  active: readonly ComponentSite[],
+  bonds: readonly PeriodicBond[],
+): ComponentSite[][] | string {
+  const byId = new Map(active.map((site) => [site.siteId, site]));
+  const adjacency = new Map<number, { siteId: number; shift: Int3 }[]>();
+  for (const site of active) adjacency.set(site.siteId, []);
+  for (const bond of bonds) {
+    if (!byId.has(bond.siteA) || !byId.has(bond.siteB)) continue;
+    adjacency.get(bond.siteA)!.push({
+      siteId: bond.siteB,
+      shift: bond.shiftAToB,
+    });
+    adjacency.get(bond.siteB)!.push({
+      siteId: bond.siteA,
+      shift: intNeg(bond.shiftAToB),
+    });
+  }
+  const visited = new Set<number>();
+  const fragments: ComponentSite[][] = [];
+  for (const start of active) {
+    if (visited.has(start.siteId)) continue;
+    const lifts = new Map<number, Int3>([[start.siteId, [0, 0, 0]]]);
+    const queue = [start.siteId];
+    const fragment: ComponentSite[] = [];
+    visited.add(start.siteId);
+    while (queue.length) {
+      const siteId = queue.shift()!;
+      const lift = lifts.get(siteId)!;
+      fragment.push({ ...byId.get(siteId)!, unwrapOffset: lift });
+      for (const edge of adjacency.get(siteId) ?? []) {
+        const proposed = intAdd(lift, edge.shift);
+        const known = lifts.get(edge.siteId);
+        if (known) {
+          if (!intEqual(known, proposed))
+            return "Periodic networks do not have finite molecular environments";
+          continue;
+        }
+        lifts.set(edge.siteId, proposed);
+        visited.add(edge.siteId);
+        queue.push(edge.siteId);
+      }
+    }
+    fragments.push(fragment.sort((a, b) => a.siteId - b.siteId));
+  }
+  return fragments;
+}
 
 function moleculeDescriptors(
   input: PreparedComparisonStructure,
@@ -57,100 +115,107 @@ function moleculeDescriptors(
 ): MoleculeDescriptor[] | string {
   const { structure, prepared } = input;
   if (!structure.cell) return "A valid unit cell is required";
-  if (
-    prepared.components.some(
-      (component) => component.kind === "periodic-network",
-    )
-  )
-    return "Periodic networks do not have finite molecular environments";
   const filter = input.disorderFilter ?? showAllDisorder;
   const sourceAtoms = new Map(structure.atoms.map((atom) => [atom.id, atom]));
   const sites = new Map(prepared.sites.map((site) => [site.id, site]));
+  const activeSiteIds = new Set(
+    prepared.sites
+      .filter((site) => {
+        const atom = sourceAtoms.get(site.sourceAtomId)!;
+        return (
+          visibility(site.disorderAssembly, site.disorderGroup, filter) &&
+          (includeHydrogen || (atom.element !== "H" && atom.element !== "D"))
+        );
+      })
+      .map((site) => site.id),
+  );
   const degree = new Map<number, number>();
   for (const bond of prepared.bonds) {
+    if (!activeSiteIds.has(bond.siteA) || !activeSiteIds.has(bond.siteB))
+      continue;
     degree.set(bond.siteA, (degree.get(bond.siteA) ?? 0) + 1);
     degree.set(bond.siteB, (degree.get(bond.siteB) ?? 0) + 1);
   }
   const descriptors: MoleculeDescriptor[] = [];
   for (const component of prepared.components) {
-    const active = component.sites.filter(({ siteId }) => {
-      const site = sites.get(siteId)!;
-      const atom = sourceAtoms.get(site.sourceAtomId)!;
-      return (
-        visibility(site.disorderAssembly, site.disorderGroup, filter) &&
-        (includeHydrogen || (atom.element !== "H" && atom.element !== "D"))
-      );
-    });
-    if (!active.length) continue;
-    const points = active.map(({ siteId, unwrapOffset }) => {
-      const site = sites.get(siteId)!;
-      const atom = sourceAtoms.get(site.sourceAtomId)!;
-      const fractional = add(
-        add(site.wrappedFractional, unwrapOffset),
-        component.canonicalShift,
-      );
-      return {
-        siteId,
-        atom,
-        fractional,
-        cartesian: matVec(structure.cell!.fractionalToCartesian, fractional),
-        weight:
-          Math.max(getElement(atom.element).atomicNumber, 1) * site.occupancy,
-      };
-    });
-    const totalWeight = points.reduce((sum, point) => sum + point.weight, 0);
-    if (totalWeight <= 0) continue;
-    const centroidCartesian = scale(
-      points.reduce<Vec3>(
-        (sum, point) => add(sum, scale(point.cartesian, point.weight)),
-        [0, 0, 0],
-      ),
-      1 / totalWeight,
+    const activeSites = component.sites.filter(({ siteId }) =>
+      activeSiteIds.has(siteId),
     );
-    const centroidFractional = matVec(
-      structure.cell.cartesianToFractional,
-      centroidCartesian,
-    );
-    const second = Array(9).fill(0) as number[];
-    for (const point of points) {
-      const delta = sub(point.cartesian, centroidCartesian);
-      for (let row = 0; row < 3; row++)
-        for (let column = 0; column < 3; column++)
-          second[row * 3 + column] += point.weight * delta[row] * delta[column];
-    }
-    for (let index = 0; index < 9; index++) second[index] /= totalWeight;
-    const trace = second[0] + second[4] + second[8];
-    const radiusOfGyration = Math.sqrt(Math.max(trace, 0));
-    const q = (trace > 1e-14
-      ? second.map((value) => value / trace)
-      : [1 / 3, 0, 0, 0, 1 / 3, 0, 0, 0, 1 / 3]) as unknown as Mat3;
-    const t = q.map(
-      (value, index) => value - (index % 4 === 0 ? 1 / 3 : 0),
-    ) as unknown as Mat3;
-    const anisotropy = Math.sqrt(frobenius(t, t));
-    const elementCounts = new Map<string, number>();
-    const degreeTuples: string[] = [];
-    for (const point of points) {
-      elementCounts.set(
-        point.atom.element,
-        (elementCounts.get(point.atom.element) ?? 0) + 1,
+    if (!activeSites.length) continue;
+    const fragments = activeFragments(activeSites, prepared.bonds);
+    if (typeof fragments === "string") return fragments;
+    for (const active of fragments) {
+      const points = active.map(({ siteId, unwrapOffset }) => {
+        const site = sites.get(siteId)!;
+        const atom = sourceAtoms.get(site.sourceAtomId)!;
+        const fractional = add(
+          add(site.wrappedFractional, unwrapOffset),
+          component.canonicalShift,
+        );
+        return {
+          siteId,
+          atom,
+          fractional,
+          cartesian: matVec(structure.cell!.fractionalToCartesian, fractional),
+          weight:
+            Math.max(getElement(atom.element).atomicNumber, 1) * site.occupancy,
+        };
+      });
+      const totalWeight = points.reduce((sum, point) => sum + point.weight, 0);
+      if (totalWeight <= 0) continue;
+      const centroidCartesian = scale(
+        points.reduce<Vec3>(
+          (sum, point) => add(sum, scale(point.cartesian, point.weight)),
+          [0, 0, 0],
+        ),
+        1 / totalWeight,
       );
-      degreeTuples.push(
-        `${point.atom.element}:${degree.get(point.siteId) ?? 0}`,
+      const centroidFractional = matVec(
+        structure.cell.cartesianToFractional,
+        centroidCartesian,
       );
+      const second = Array(9).fill(0) as number[];
+      for (const point of points) {
+        const delta = sub(point.cartesian, centroidCartesian);
+        for (let row = 0; row < 3; row++)
+          for (let column = 0; column < 3; column++)
+            second[row * 3 + column] +=
+              point.weight * delta[row] * delta[column];
+      }
+      for (let index = 0; index < 9; index++) second[index] /= totalWeight;
+      const trace = second[0] + second[4] + second[8];
+      const radiusOfGyration = Math.sqrt(Math.max(trace, 0));
+      const q = (trace > 1e-14
+        ? second.map((value) => value / trace)
+        : [1 / 3, 0, 0, 0, 1 / 3, 0, 0, 0, 1 / 3]) as unknown as Mat3;
+      const t = q.map(
+        (value, index) => value - (index % 4 === 0 ? 1 / 3 : 0),
+      ) as unknown as Mat3;
+      const anisotropy = Math.sqrt(frobenius(t, t));
+      const elementCounts = new Map<string, number>();
+      const degreeTuples: string[] = [];
+      for (const point of points) {
+        elementCounts.set(
+          point.atom.element,
+          (elementCounts.get(point.atom.element) ?? 0) + 1,
+        );
+        degreeTuples.push(
+          `${point.atom.element}:${degree.get(point.siteId) ?? 0}`,
+        );
+      }
+      const signature = `${[...elementCounts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([element, count]) => `${element}${count}`)
+        .join("")}|${degreeTuples.sort().join(",")}`;
+      descriptors.push({
+        signature,
+        centroidFractional,
+        centroidCartesian,
+        radiusOfGyration,
+        q,
+        t: anisotropy >= 1e-6 ? t : undefined,
+      });
     }
-    const signature = `${[...elementCounts.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([element, count]) => `${element}${count}`)
-      .join("")}|${degreeTuples.sort().join(",")}`;
-    descriptors.push({
-      signature,
-      centroidFractional,
-      centroidCartesian,
-      radiusOfGyration,
-      q,
-      t: anisotropy >= 1e-6 ? t : undefined,
-    });
   }
   return descriptors.length
     ? descriptors
@@ -242,15 +307,15 @@ function environmentFor(
         for (let c = ranges[2][0]; c <= ranges[2][1]; c++)
           consider(moleculeIndex, [a || 0, b || 0, c || 0]);
   }
+  const zeroRadiusScale = Math.cbrt(cell.volume / molecules.length);
   const neighbors = nearest.map((candidate) => {
     const hasDirection = candidate.distance > 1e-12;
     const direction = hasDirection
       ? scale(candidate.displacement, 1 / candidate.distance)
       : undefined;
-    const size = Math.max(
-      center.radiusOfGyration + candidate.molecule.radiusOfGyration,
-      1e-8,
-    );
+    const molecularSize =
+      center.radiusOfGyration + candidate.molecule.radiusOfGyration;
+    const size = molecularSize > 1e-12 ? molecularSize : zeroRadiusScale;
     let orientation: number | undefined;
     if (center.t && candidate.molecule.t) {
       const denominator = Math.sqrt(
@@ -416,19 +481,41 @@ function environmentDistance(a: Environment, b: Environment): DistanceParts {
   };
 }
 
-function collapse(environments: readonly Environment[]): Environment[] {
+export const MAX_DISTINCT_PACKING_ENVIRONMENTS = 128;
+
+function collapsedEnvironments(
+  molecules: readonly MoleculeDescriptor[],
+  cell: NonNullable<PreparedComparisonStructure["structure"]["cell"]>,
+  neighborCount: number,
+  budget: { checks: number },
+): Environment[] | string {
   const result: Environment[] = [];
-  for (const environment of [...environments].sort(
+  for (let index = 0; index < molecules.length; index++) {
+    const environment = environmentFor(
+      molecules,
+      index,
+      cell,
+      neighborCount,
+      budget,
+    );
+    const duplicateIndex = result.findIndex(
+      (candidate) =>
+        candidate.signature === environment.signature &&
+        environmentDistance(candidate, environment).total <= 1e-10,
+    );
+    if (duplicateIndex >= 0) {
+      if (environment.key.localeCompare(result[duplicateIndex].key) < 0)
+        result[duplicateIndex] = environment;
+      continue;
+    }
+    if (result.length >= MAX_DISTINCT_PACKING_ENVIRONMENTS)
+      return `Packing comparison is limited to ${MAX_DISTINCT_PACKING_ENVIRONMENTS} distinct molecular environments per structure`;
+    result.push(environment);
+  }
+  return result.sort(
     (a, b) =>
       a.signature.localeCompare(b.signature) || a.key.localeCompare(b.key),
-  )) {
-    const duplicate = result.some((candidate) => {
-      if (candidate.signature !== environment.signature) return false;
-      return environmentDistance(candidate, environment).total <= 1e-10;
-    });
-    if (!duplicate) result.push(environment);
-  }
-  return result;
+  );
 }
 
 const unavailable = (reason: string): PackingSimilarityResult => ({
@@ -470,28 +557,25 @@ export function compareLocalPacking(
       "Packing comparison is limited to 2,000 finite molecules per structure",
     );
   const budget = { checks: 0 };
-  const referenceEnvironments = collapse(
-    referenceMolecules.map((_, index) =>
-      environmentFor(
-        referenceMolecules,
-        index,
-        reference.structure.cell!,
-        neighborCount,
-        budget,
-      ),
-    ),
+  const referenceEnvironments = collapsedEnvironments(
+    referenceMolecules,
+    reference.structure.cell!,
+    neighborCount,
+    budget,
   );
-  const candidateEnvironments = collapse(
-    candidateMolecules.map((_, index) =>
-      environmentFor(
-        candidateMolecules,
-        index,
-        candidate.structure.cell!,
-        neighborCount,
-        budget,
-      ),
-    ),
+  if (typeof referenceEnvironments === "string")
+    return unavailable(referenceEnvironments);
+  const candidateEnvironments = collapsedEnvironments(
+    candidateMolecules,
+    candidate.structure.cell!,
+    neighborCount,
+    budget,
   );
+  if (typeof candidateEnvironments === "string")
+    return {
+      ...unavailable(candidateEnvironments),
+      environmentsReference: referenceEnvironments.length,
+    };
   const referenceSignatures = [
     ...new Set(referenceEnvironments.map((e) => e.signature)),
   ].sort();

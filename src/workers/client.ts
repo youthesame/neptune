@@ -3,7 +3,9 @@ import type { WorkerRequest, WorkerResponse } from "./protocol";
 interface PendingRequest {
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: Error) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly request: WorkerRequest;
+  readonly deadline: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 export class StructureWorkerClient {
@@ -43,6 +45,26 @@ export class StructureWorkerClient {
       );
   }
 
+  private postPending(requestId: string, pending: PendingRequest) {
+    const remaining = pending.deadline - Date.now();
+    if (remaining <= 0) {
+      this.pending.delete(requestId);
+      pending.reject(new Error("Structure worker request timed out"));
+      return;
+    }
+    pending.timer = setTimeout(
+      () => this.recover(new Error("Structure worker request timed out")),
+      remaining,
+    );
+    try {
+      this.worker.postMessage(pending.request);
+    } catch (error) {
+      clearTimeout(pending.timer);
+      this.pending.delete(requestId);
+      pending.reject(error as Error);
+    }
+  }
+
   private recover(error: Error) {
     this.worker.terminate();
     for (const pending of this.pending.values()) {
@@ -57,31 +79,35 @@ export class StructureWorkerClient {
     if (this.disposed)
       return Promise.reject(new Error("Structure worker was disposed"));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => this.recover(new Error("Structure worker request timed out")),
-        timeoutMs,
-      );
-      this.pending.set(request.requestId, {
+      const pending: PendingRequest = {
         resolve: resolve as (value: unknown) => void,
         reject,
-        timer,
-      });
-      try {
-        this.worker.postMessage(request);
-      } catch (error) {
-        clearTimeout(timer);
-        this.pending.delete(request.requestId);
-        reject(error as Error);
-      }
+        request,
+        deadline: Date.now() + timeoutMs,
+      };
+      this.pending.set(request.requestId, pending);
+      this.postPending(request.requestId, pending);
     });
   }
 
   cancel(requestId: string) {
-    const pending = this.pending.get(requestId);
-    if (!pending) return;
-    clearTimeout(pending.timer);
+    const target = this.pending.get(requestId);
+    if (!target) return;
+    clearTimeout(target.timer);
     this.pending.delete(requestId);
-    pending.reject(new Error("Structure worker request was superseded"));
+    target.reject(new Error("Structure worker request was superseded"));
+
+    this.worker.terminate();
+    for (const pending of this.pending.values()) clearTimeout(pending.timer);
+    try {
+      this.startWorker();
+      for (const [pendingId, pending] of this.pending)
+        this.postPending(pendingId, pending);
+    } catch (error) {
+      for (const pending of this.pending.values())
+        pending.reject(error as Error);
+      this.pending.clear();
+    }
   }
 
   dispose() {

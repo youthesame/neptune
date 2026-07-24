@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import { ArrowLeft } from "lucide-react";
 import { contactsToCsv } from "../core/contacts";
@@ -59,6 +59,31 @@ const defaultContactForm: ContactForm = {
 export function Inspector({ worker }: { worker: StructureWorkerClient }) {
   const state = useAppStore();
   const [comparisonEntries, setComparisonEntries] = useState<ComparisonEntry[]>(
+    [],
+  );
+  useEffect(
+    () =>
+      useAppStore.subscribe((current, previous) => {
+        const structureId = current.structure?.id;
+        if (!structureId || current.disorderFilter === previous.disorderFilter)
+          return;
+        setComparisonEntries((entries) => {
+          let changed = false;
+          const next = entries.map((entry) => {
+            if (
+              entry.structure.id !== structureId ||
+              entry.disorderFilterSnapshot === current.disorderFilter
+            )
+              return entry;
+            changed = true;
+            return {
+              ...entry,
+              disorderFilterSnapshot: current.disorderFilter,
+            };
+          });
+          return changed ? next : entries;
+        });
+      }),
     [],
   );
   return (
@@ -258,13 +283,38 @@ function AnalyzePanel({ worker }: { worker: StructureWorkerClient }) {
   const state = useAppStore();
   const [form, setForm] = useState(defaultContactForm);
   const activeRequest = useRef<string | undefined>(undefined);
+  useEffect(
+    () =>
+      useAppStore.subscribe((current, previous) => {
+        if (current.display === previous.display) return;
+        const liveIds = new Set(
+          current.display?.atoms.map((atom) => atom.stableId) ?? [],
+        );
+        setForm((currentForm) => {
+          const stableAtomIdsA = currentForm.stableAtomIdsA.filter((id) =>
+            liveIds.has(id),
+          );
+          const stableAtomIdsB = currentForm.stableAtomIdsB.filter((id) =>
+            liveIds.has(id),
+          );
+          if (
+            stableAtomIdsA.length === currentForm.stableAtomIdsA.length &&
+            stableAtomIdsB.length === currentForm.stableAtomIdsB.length
+          )
+            return currentForm;
+          return { ...currentForm, stableAtomIdsA, stableAtomIdsB };
+        });
+      }),
+    [],
+  );
   const run = async () => {
     if (!state.display) return;
     if (activeRequest.current) worker.cancel(activeRequest.current);
     const requestId = crypto.randomUUID();
     const display = state.display;
+    const loading = "Finding contacts";
     activeRequest.current = requestId;
-    state.set({ loading: "Finding contacts", error: undefined });
+    state.set({ loading, error: undefined });
     try {
       const contacts = await worker.request<ContactResult[]>({
         requestId,
@@ -309,7 +359,7 @@ function AnalyzePanel({ worker }: { worker: StructureWorkerClient }) {
     } finally {
       if (activeRequest.current === requestId) {
         activeRequest.current = undefined;
-        state.set({ loading: undefined });
+        state.clearLoading(loading);
       }
     }
   };

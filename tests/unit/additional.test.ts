@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   contactsToCsv,
   findContacts,
@@ -33,6 +33,12 @@ import {
 import { parseCif, usableCifBlocks } from "../../src/formats/cif";
 import { pdbModelCount, readPdb, writePdb } from "../../src/formats/pdb";
 import { writeXyz } from "../../src/formats/xyz";
+import {
+  disorderLabel,
+  symmetryOperationLabel,
+} from "../../src/app/structureLabels";
+import { StructureWorkerClient } from "../../src/workers/client";
+import type { WorkerRequest } from "../../src/workers/protocol";
 
 const xyz = "3\nwater\nO 0 0 0 extra\nH .957 0 0\nH -.24 .927 0\n";
 const base: CrystalStructure = {
@@ -106,6 +112,48 @@ describe("format utility branches", () => {
     expect(parseCif(text)).toHaveLength(2);
     expect(usableCifBlocks(text)).toEqual(["two"]);
   });
+  it("warns and ignores invalid or duplicate declared symmetry IDs", () => {
+    const structure = loadStructure(
+      `data_symmetry_ids
+_cell_length_a 10
+_cell_length_b 10
+_cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_space_group_symop_id
+_space_group_symop_operation_xyz
+bad 'x,y,z'
+3 '-x,y,z'
+3 'x,-y,z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C1 C .1 .1 .1
+`,
+      "ids.cif",
+    );
+    expect(
+      structure.warnings.some((warning) =>
+        warning.message.includes("invalid declared ID 'bad'"),
+      ),
+    ).toBe(true);
+    expect(
+      structure.warnings.some((warning) =>
+        warning.message.includes("duplicate symmetry operation ID 3"),
+      ),
+    ).toBe(true);
+    expect(
+      structure.symmetryOperations.some(
+        (operation) => operation.sourceOrdinal === 3,
+      ),
+    ).toBe(true);
+  });
+
   it("parses models and alternate locations", () => {
     const pdb =
       "MODEL        1\nHETATM    1  C  ARES A   1       0.000   0.000   0.000  0.40  0.00           C\nHETATM    2  C  BRES A   1       1.000   0.000   0.000  0.60  0.00           C\nENDMDL\nMODEL        2\nHETATM    3  O   HOH A   1       0.000   0.000   0.000  1.00  0.00           O\nENDMDL\n";
@@ -122,6 +170,48 @@ describe("analysis and utility branches", () => {
     expect(inferElementFromLabel("12Na1")).toBe("Na");
     expect(getElement("Qq").vdw).toBe(1.8);
   });
+  it("labels symmetry provenance and unassembled disorder", () => {
+    const sourceOperation = {
+      ...identitySymmetry(),
+      id: 7,
+      sourceOrdinal: 3,
+      sourceOrdinalAliases: [3, 5],
+    };
+    expect(
+      symmetryOperationLabel(
+        { symmetryOperations: [sourceOperation] },
+        { representativeSymmetryOperationId: 7 },
+      ),
+    ).toBe("3 (aliases: 5)");
+    expect(
+      symmetryOperationLabel(
+        {
+          symmetryOperations: [
+            {
+              ...identitySymmetry(),
+              sourceOrdinal: 0,
+              sourceOrdinalAliases: [],
+            },
+          ],
+        },
+        { representativeSymmetryOperationId: 0 },
+      ),
+    ).toBe("Synthesized identity");
+    expect(
+      symmetryOperationLabel(
+        {
+          symmetryOperations: [identitySymmetry()],
+          spaceGroup: { operationsSource: "identity-fallback" },
+        },
+        { representativeSymmetryOperationId: 0 },
+      ),
+    ).toBe("Identity fallback");
+    expect(
+      disorderLabel({ disorderGroup: "2", disorderAssembly: undefined }),
+    ).toBe("Group 2 (Unassembled)");
+    expect(disorderLabel({})).toBe("Common");
+  });
+
   it("covers rational and invalid measurements", () => {
     expect(rational("-2/-4")).toEqual({ numerator: 1, denominator: 2 });
     expect(() => rational("1/0")).toThrow();
@@ -235,10 +325,19 @@ describe("analysis and utility branches", () => {
         ...contact,
         labelA: '=WEBSERVICE("https://example.test")',
         labelB: "a,b",
+        gap: -0.2,
+      },
+      {
+        ...contact,
+        id: `${contact.id}:nonfinite`,
+        gap: Number.NaN,
       },
     ]);
     expect(csv).toContain('"\'=WEBSERVICE(""https://example.test"")"');
     expect(csv).toContain('"a,b"');
+    expect(csv).toContain('"-0.2"');
+    expect(csv).not.toContain('"\'-0.2"');
+    expect(csv.trimEnd().endsWith(',""')).toBe(true);
   });
   it("caps contact output for dense adversarial inputs", () => {
     const dense: CrystalStructure = {
@@ -266,5 +365,111 @@ describe("analysis and utility branches", () => {
   });
   it("constructs a valid unit cell", () => {
     expect(createCell(2, 3, 4, 90, 90, 120).volume).toBeGreaterThan(20);
+  });
+});
+
+describe("structure worker lifecycle", () => {
+  class FakeWorker {
+    static instances: FakeWorker[] = [];
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    onerror: ((event: ErrorEvent) => void) | null = null;
+    onmessageerror: (() => void) | null = null;
+    messages: unknown[] = [];
+    terminated = false;
+
+    constructor() {
+      FakeWorker.instances.push(this);
+    }
+    postMessage(message: unknown) {
+      this.messages.push(message);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    FakeWorker.instances = [];
+  });
+
+  it("replays unrelated pending work after a semantic cancel", async () => {
+    vi.stubGlobal("Worker", FakeWorker);
+    const client = new StructureWorkerClient();
+    const prepared = {
+      sourceStructureId: base.id,
+      sites: [],
+      bonds: [],
+      components: [],
+      warnings: [],
+    };
+    const display = buildDisplayStructure(base, defaultPacking(base));
+    const requests = [
+      {
+        requestId: "parse",
+        type: "parse",
+        format: "xyz",
+        filename: "queued.xyz",
+        text: "1\nqueued\nC 0 0 0\n",
+      },
+      {
+        requestId: "build",
+        type: "build-display",
+        structure: base,
+        settings: defaultPacking(base),
+      },
+      {
+        requestId: "compare",
+        type: "compare-packing",
+        reference: { structure: base, prepared },
+        candidate: { structure: base, prepared },
+      },
+      {
+        requestId: "contact",
+        type: "find-contacts",
+        display,
+        query: {
+          minimumDistance: 0,
+          maximumDistance: 4,
+        },
+      },
+    ] as WorkerRequest[];
+    const parse = client.request(requests[0]);
+    const build = client.request(requests[1]);
+    const compare = client.request(requests[2]);
+    const contact = client.request(requests[3]);
+
+    client.cancel("contact");
+    await expect(contact).rejects.toThrow(/superseded/);
+    expect(FakeWorker.instances[0].terminated).toBe(true);
+    expect(FakeWorker.instances).toHaveLength(2);
+    expect(
+      FakeWorker.instances[1].messages.map(
+        (message) => (message as WorkerRequest).requestId,
+      ),
+    ).toEqual(["parse", "build", "compare"]);
+
+    for (const requestId of ["parse", "build", "compare"])
+      FakeWorker.instances[1].onmessage?.({
+        data: {
+          requestId,
+          type: "result",
+          value: `${requestId}-complete`,
+        },
+      } as MessageEvent);
+    await expect(parse).resolves.toBe("parse-complete");
+    await expect(build).resolves.toBe("build-complete");
+    await expect(compare).resolves.toBe("compare-complete");
+
+    client.dispose();
+    expect(FakeWorker.instances[1].terminated).toBe(true);
+    await expect(
+      client.request({
+        requestId: "disposed",
+        type: "inspect-file",
+        format: "cif",
+        text: "",
+      }),
+    ).rejects.toThrow(/disposed/);
   });
 });

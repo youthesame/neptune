@@ -87,6 +87,27 @@ export function parseSymmetryOperation(
     sourceExpression: expression.trim(),
   };
 }
+export const isIdentityOperation = (operation: SymmetryOperation): boolean =>
+  operation.rotation.every(
+    (value, index) => value === (index % 4 === 0 ? 1 : 0),
+  ) &&
+  operation.translation.every(
+    (value) => value.numerator % value.denominator === 0,
+  );
+
+export function resolveSymmetryOperation(
+  operations: readonly SymmetryOperation[],
+  sourceOrdinal?: number,
+): SymmetryOperation | undefined {
+  return sourceOrdinal === undefined
+    ? operations.find(isIdentityOperation)
+    : operations.find(
+        (operation) =>
+          operation.sourceOrdinal === sourceOrdinal ||
+          operation.sourceOrdinalAliases.includes(sourceOrdinal),
+      );
+}
+
 export const applySymmetry = (op: SymmetryOperation, f: Vec3): Vec3 => {
   const r = matVec(op.rotation, f);
   return [

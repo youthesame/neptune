@@ -70,23 +70,3 @@ export function clearSelectedColors(
     ),
   };
 }
-
-export function pruneColorOverrides(
-  state: ColorOverrideState,
-  atoms: readonly DisplayAtom[],
-): ColorOverrideState {
-  const atomIds = new Set(atoms.map((atom) => atom.stableId));
-  const componentIds = new Set(atoms.map((atom) => atom.componentInstanceId));
-  return {
-    atomColorOverrides: Object.fromEntries(
-      Object.entries(state.atomColorOverrides).filter(([id]) =>
-        atomIds.has(id),
-      ),
-    ),
-    componentColorOverrides: Object.fromEntries(
-      Object.entries(state.componentColorOverrides).filter(([id]) =>
-        componentIds.has(id),
-      ),
-    ),
-  };
-}

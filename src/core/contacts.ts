@@ -12,6 +12,13 @@ import type {
 
 export const MAX_CONTACT_RESULTS = 10_000;
 const MAX_CONTACT_PAIR_CHECKS = 5_000_000;
+const MAX_HYDROGEN_BOND_CANDIDATES = 100_000;
+const MAX_HYDROGEN_BOND_ADJACENCY_PER_ATOM = 4_096;
+const MAX_ACCEPTOR_CANDIDATES_PER_HYDROGEN = 4_096;
+const MAX_DONORS_PER_HYDROGEN = 64;
+const MAX_HYDROGENS_PER_DONOR = 64;
+const MAX_GEOMETRY_CANDIDATES_PER_HYDROGEN = 16_384;
+const MAX_HYDROGEN_BOND_GEOMETRY_CANDIDATES = 100_000;
 const ZERO: Int3 = [0, 0, 0];
 
 export interface PairContactQuery {
@@ -45,6 +52,11 @@ const intNeg = (shift: Int3): Int3 => [
   -shift[1] || 0,
   -shift[2] || 0,
 ];
+const intSub = (a: Int3, b: Int3): Int3 => [
+  a[0] - b[0] || 0,
+  a[1] - b[1] || 0,
+  a[2] - b[2] || 0,
+];
 const isZeroShift = (shift: Int3) => shift.every((value) => value === 0);
 const tupleKey = (a: number, b: number, shift: Int3): string => {
   if (a < b || (a === b && shift.join(",") <= intNeg(shift).join(",")))
@@ -54,6 +66,22 @@ const tupleKey = (a: number, b: number, shift: Int3): string => {
 const directedBondKey = (a: number, b: number, shift: Int3) =>
   `${a}:${b}:${shift.join(",")}`;
 
+function isIntermolecular(
+  atomA: DisplayAtom,
+  atomB: DisplayAtom,
+  shift: Int3,
+): boolean {
+  if (
+    atomA.componentKind === "periodic-network" &&
+    atomB.componentKind === "periodic-network" &&
+    atomA.componentTemplateId === atomB.componentTemplateId
+  )
+    return false;
+  return (
+    atomA.componentInstanceId !== atomB.componentInstanceId ||
+    !isZeroShift(shift)
+  );
+}
 function relationMatches(
   intermolecular: boolean,
   relation: MolecularRelation,
@@ -218,9 +246,7 @@ export function findContacts(
       directedBondKey(pair.atomA.instanceId, pair.atomB.instanceId, pair.shift),
     );
     if (!bondedMatches(bonded, bondedFilter)) return;
-    const intermolecular =
-      pair.atomA.componentInstanceId !== pair.atomB.componentInstanceId ||
-      !isZeroShift(pair.shift);
+    const intermolecular = isIntermolecular(pair.atomA, pair.atomB, pair.shift);
     if (!relationMatches(intermolecular, relation)) return;
     const radiusSum =
       getElement(pair.atomA.element).vdw + getElement(pair.atomB.element).vdw;
@@ -273,22 +299,50 @@ export function findHydrogenBondLike(
   )
     throw new Error("Invalid hydrogen-bond-like geometric criteria");
 
+  const donorElements = new Set(["N", "O", "S"]);
   const directed = new Map<number, { atom: DisplayAtom; shift: Int3 }[]>();
+  const appendNeighbor = (
+    atom: DisplayAtom,
+    neighbor: { atom: DisplayAtom; shift: Int3 },
+  ) => {
+    const neighbors = directed.get(atom.instanceId);
+    if (neighbors) {
+      if (neighbors.length >= MAX_HYDROGEN_BOND_ADJACENCY_PER_ATOM)
+        throw new Error(
+          `Hydrogen-bond analysis exceeds the ${MAX_HYDROGEN_BOND_ADJACENCY_PER_ATOM.toLocaleString()} bonded-neighbor-per-atom safety limit`,
+        );
+      neighbors.push(neighbor);
+    } else directed.set(atom.instanceId, [neighbor]);
+  };
   for (const bond of display.bonds) {
     const atomA = display.atoms[bond.atomAInstanceId];
     const atomB = display.atoms[bond.atomBInstanceId];
     const shift = bond.periodicShift ?? bond.cellOffsetB ?? ZERO;
-    directed.set(atomA.instanceId, [
-      ...(directed.get(atomA.instanceId) ?? []),
-      { atom: atomB, shift },
-    ]);
-    directed.set(atomB.instanceId, [
-      ...(directed.get(atomB.instanceId) ?? []),
-      { atom: atomA, shift: intNeg(shift) },
-    ]);
+    appendNeighbor(atomA, { atom: atomB, shift });
+    appendNeighbor(atomB, { atom: atomA, shift: intNeg(shift) });
+  }
+  for (const atom of display.atoms) {
+    const neighbors = directed.get(atom.instanceId) ?? [];
+    if (atom.element === "H" || atom.element === "D") {
+      let donors = 0;
+      for (const neighbor of neighbors)
+        if (donorElements.has(neighbor.atom.element)) donors++;
+      if (donors > MAX_DONORS_PER_HYDROGEN)
+        throw new Error(
+          `Hydrogen-bond analysis exceeds the ${MAX_DONORS_PER_HYDROGEN.toLocaleString()} donors-per-hydrogen safety limit`,
+        );
+    } else if (donorElements.has(atom.element)) {
+      let hydrogens = 0;
+      for (const neighbor of neighbors)
+        if (neighbor.atom.element === "H" || neighbor.atom.element === "D")
+          hydrogens++;
+      if (hydrogens > MAX_HYDROGENS_PER_DONOR)
+        throw new Error(
+          `Hydrogen-bond analysis exceeds the ${MAX_HYDROGENS_PER_DONOR.toLocaleString()} hydrogens-per-donor safety limit`,
+        );
+    }
   }
   const bondSet = bondTuples(display);
-  const donorElements = new Set(["N", "O", "S"]);
   const ordinaryAcceptors = new Set(["N", "O", "S", "F"]);
   const halogenAcceptors = new Set(["Cl", "Br", "I"]);
   const acceptorAllowed = (atom: DisplayAtom) => {
@@ -305,6 +359,21 @@ export function findHydrogenBondLike(
 
   const byHydrogen = new Map<number, PeriodicPair[]>();
   let hydrogenAcceptorCandidates = 0;
+  const appendCandidate = (hydrogenId: number, pair: PeriodicPair) => {
+    if (hydrogenAcceptorCandidates >= MAX_HYDROGEN_BOND_CANDIDATES)
+      throw new Error(
+        `Hydrogen-bond analysis exceeds the ${MAX_HYDROGEN_BOND_CANDIDATES.toLocaleString()} candidate safety limit`,
+      );
+    const candidates = byHydrogen.get(hydrogenId);
+    if (candidates) {
+      if (candidates.length >= MAX_ACCEPTOR_CANDIDATES_PER_HYDROGEN)
+        throw new Error(
+          `Hydrogen-bond analysis exceeds the ${MAX_ACCEPTOR_CANDIDATES_PER_HYDROGEN.toLocaleString()} acceptor-candidates-per-hydrogen safety limit`,
+        );
+      candidates.push(pair);
+    } else byHydrogen.set(hydrogenId, [pair]);
+    hydrogenAcceptorCandidates++;
+  };
   enumeratePairs(display, maxHA, (pair) => {
     const forwardCandidate =
       (pair.atomA.element === "H" || pair.atomA.element === "D") &&
@@ -312,35 +381,45 @@ export function findHydrogenBondLike(
     const reverseCandidate =
       (pair.atomB.element === "H" || pair.atomB.element === "D") &&
       acceptorAllowed(pair.atomA);
-    if (forwardCandidate || reverseCandidate) {
-      hydrogenAcceptorCandidates++;
-      if (hydrogenAcceptorCandidates > 100_000)
-        throw new Error(
-          "Hydrogen-bond analysis exceeds the 100,000 candidate safety limit",
-        );
-    }
-    if (forwardCandidate)
-      byHydrogen.set(pair.atomA.instanceId, [
-        ...(byHydrogen.get(pair.atomA.instanceId) ?? []),
-        pair,
-      ]);
+    if (forwardCandidate) appendCandidate(pair.atomA.instanceId, pair);
     if (reverseCandidate)
-      byHydrogen.set(pair.atomB.instanceId, [
-        ...(byHydrogen.get(pair.atomB.instanceId) ?? []),
-        {
-          atomA: pair.atomB,
-          atomB: pair.atomA,
-          shift: intNeg(pair.shift),
-          endpointB: display.cell
-            ? add(
-                pair.atomA.cartesian,
-                matVec(display.cell.fractionalToCartesian, intNeg(pair.shift)),
-              )
-            : pair.atomA.cartesian,
-          distance: pair.distance,
-        },
-      ]);
+      appendCandidate(pair.atomB.instanceId, {
+        atomA: pair.atomB,
+        atomB: pair.atomA,
+        shift: intNeg(pair.shift),
+        endpointB: display.cell
+          ? add(
+              pair.atomA.cartesian,
+              matVec(display.cell.fractionalToCartesian, intNeg(pair.shift)),
+            )
+          : pair.atomA.cartesian,
+        distance: pair.distance,
+      });
   });
+  let geometryCandidates = 0;
+  for (const hydrogen of display.atoms) {
+    if (hydrogen.element !== "H" && hydrogen.element !== "D") continue;
+    let donors = 0;
+    for (const edge of directed.get(hydrogen.instanceId) ?? [])
+      if (donorElements.has(edge.atom.element)) donors++;
+    const candidates = byHydrogen.get(hydrogen.instanceId)?.length ?? 0;
+    const checks = donors * candidates;
+    if (
+      !Number.isSafeInteger(checks) ||
+      checks > MAX_GEOMETRY_CANDIDATES_PER_HYDROGEN
+    )
+      throw new Error(
+        `Hydrogen-bond analysis exceeds the ${MAX_GEOMETRY_CANDIDATES_PER_HYDROGEN.toLocaleString()} geometry-candidates-per-hydrogen safety limit`,
+      );
+    geometryCandidates += checks;
+    if (
+      !Number.isSafeInteger(geometryCandidates) ||
+      geometryCandidates > MAX_HYDROGEN_BOND_GEOMETRY_CANDIDATES
+    )
+      throw new Error(
+        `Hydrogen-bond analysis exceeds the ${MAX_HYDROGEN_BOND_GEOMETRY_CANDIDATES.toLocaleString()} geometry-candidate safety limit`,
+      );
+  }
   const out: ContactResult[] = [];
   for (const hydrogen of display.atoms) {
     if (hydrogen.element !== "H" && hydrogen.element !== "D") continue;
@@ -357,7 +436,14 @@ export function findHydrogenBondLike(
         const acceptor = pair.atomB;
         if (
           !acceptorAllowed(acceptor) ||
-          acceptor.instanceId === donor.instanceId ||
+          acceptor.instanceId === donor.instanceId
+        )
+          continue;
+        const donorAcceptorDistance = norm(sub(pair.endpointB, donorPoint));
+        if (donorAcceptorDistance > maxDA + 1e-12) continue;
+        const geometry = angle(donorPoint, hydrogen.cartesian, pair.endpointB);
+        if (!geometry.valid || geometry.value < minAngle - 1e-12) continue;
+        const bonded =
           bondSet.has(
             directedBondKey(
               hydrogen.instanceId,
@@ -366,21 +452,18 @@ export function findHydrogenBondLike(
             ),
           ) ||
           bondSet.has(
-            directedBondKey(donor.instanceId, acceptor.instanceId, pair.shift),
-          )
-        )
-          continue;
-        const donorAcceptorDistance = norm(sub(pair.endpointB, donorPoint));
-        if (donorAcceptorDistance > maxDA + 1e-12) continue;
-        const geometry = angle(donorPoint, hydrogen.cartesian, pair.endpointB);
-        if (!geometry.valid || geometry.value < minAngle - 1e-12) continue;
-        const bonded = bondSet.has(
-          directedBondKey(hydrogen.instanceId, acceptor.instanceId, pair.shift),
-        );
+            directedBondKey(
+              donor.instanceId,
+              acceptor.instanceId,
+              intSub(pair.shift, donorEdge.shift),
+            ),
+          );
         if (!bondedMatches(bonded, bondedFilter)) continue;
-        const intermolecular =
-          donor.componentInstanceId !== acceptor.componentInstanceId ||
-          !isZeroShift(pair.shift);
+        const intermolecular = isIntermolecular(
+          donor,
+          acceptor,
+          intSub(pair.shift, donorEdge.shift),
+        );
         if (!relationMatches(intermolecular, relation)) continue;
         out.push({
           id: `hb:${donor.instanceId}:${hydrogen.instanceId}:${acceptor.instanceId}:${pair.shift.join(",")}`,
@@ -407,7 +490,9 @@ export function findHydrogenBondLike(
 }
 
 const csvCell = (value: string | number) => {
-  let text = String(value);
+  if (typeof value === "number")
+    return `"${Number.isFinite(value) ? String(value) : ""}"`;
+  let text = value;
   if (/^[\t\r ]*[=+\-@]/.test(text)) text = `'${text}`;
   return `"${text.replaceAll('"', '""')}"`;
 };

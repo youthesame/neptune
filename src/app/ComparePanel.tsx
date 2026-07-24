@@ -46,8 +46,12 @@ export function ComparePanel({
 }) {
   const state = useAppStore();
   const input = useRef<HTMLInputElement>(null);
+  const entriesRef = useRef(entries);
+  const additionQueue = useRef<Promise<void>>(Promise.resolve());
+  const comparisonGeneration = useRef(0);
   const [referenceId, setReferenceId] = useState(entries[0]?.id ?? "");
   const [rows, setRows] = useState<ComparisonRow[]>([]);
+  const [adding, setAdding] = useState(false);
   const [neighborCount, setNeighborCount] = useState(12);
   const [includeHydrogen, setIncludeHydrogen] = useState(true);
   const activeEntry = useMemo(
@@ -55,14 +59,40 @@ export function ComparePanel({
     [entries, state.structure?.id],
   );
   useEffect(() => {
+    entriesRef.current = entries;
     window.dispatchEvent(
       new CustomEvent("neptune-comparison-count", { detail: entries.length }),
     );
-  }, [entries.length]);
+  }, [entries]);
 
-  async function addFiles(files: FileList | null) {
-    if (!files?.length) return;
-    const available = 20 - entries.length;
+  function invalidateComparison() {
+    comparisonGeneration.current++;
+    setRows([]);
+    state.clearLoading("Comparing local packing");
+  }
+  function disorderFilterFor(entry: ComparisonEntry) {
+    return activeEntry?.id === entry.id
+      ? state.disorderFilter
+      : entry.disorderFilterSnapshot;
+  }
+  const activeStructureId = activeEntry?.structure.id;
+  useEffect(() => {
+    if (!activeStructureId) return;
+    return useAppStore.subscribe((current, previous) => {
+      if (
+        current.structure?.id !== activeStructureId ||
+        current.disorderFilter === previous.disorderFilter
+      )
+        return;
+      comparisonGeneration.current++;
+      setRows([]);
+      current.clearLoading("Comparing local packing");
+    });
+  }, [activeStructureId]);
+
+  async function addFiles(files: readonly File[]) {
+    if (!files.length) return;
+    const available = 20 - entriesRef.current.length;
     if (available <= 0) {
       state.set({ error: "Comparison collection is limited to 20 structures" });
       return;
@@ -72,14 +102,31 @@ export function ComparePanel({
       try {
         validateFileSize(file.size);
         const text = await file.text();
+        const inspection = await worker.request<{ cifBlocks?: string[] }>({
+          requestId: crypto.randomUUID(),
+          type: "inspect-file",
+          format: "cif",
+          text,
+        });
+        let choice: string | undefined;
+        if ((inspection.cifBlocks?.length ?? 0) > 1) {
+          const blocks = inspection.cifBlocks!;
+          const selected = window.prompt(
+            `Choose a CIF data block:\n${blocks.join("\n")}`,
+            blocks[0],
+          );
+          if (selected === null) continue;
+          choice = selected;
+        }
         const structure = await worker.request<CrystalStructure>({
           requestId: crypto.randomUUID(),
           type: "parse",
           text,
           filename: file.name,
           format: "cif",
+          choice,
         });
-        const currentAtoms = [...entries, ...added].reduce(
+        const currentAtoms = [...entriesRef.current, ...added].reduce(
           (sum, entry) => sum + entry.structure.atoms.length,
           0,
         );
@@ -92,7 +139,7 @@ export function ComparePanel({
           type: "prepare",
           structure,
         });
-        const currentSites = [...entries, ...added].reduce(
+        const currentSites = [...entriesRef.current, ...added].reduce(
           (sum, entry) => sum + entry.prepared.sites.length,
           0,
         );
@@ -113,12 +160,51 @@ export function ComparePanel({
       }
     }
     if (!added.length) return;
-    setEntries((current) => [...current, ...added]);
+    const next = [...entriesRef.current, ...added];
+    const sourceAtoms = next.reduce(
+      (sum, entry) => sum + entry.structure.atoms.length,
+      0,
+    );
+    const preparedSites = next.reduce(
+      (sum, entry) => sum + entry.prepared.sites.length,
+      0,
+    );
+    if (next.length > 20 || sourceAtoms > 100_000 || preparedSites > 500_000) {
+      state.set({
+        error:
+          "Comparison collection changed while files were being added; the 20 structure / 100,000 atom / 500,000 site limit would be exceeded",
+      });
+      return;
+    }
+    entriesRef.current = next;
+    setEntries(next);
     setReferenceId((current) => current || added[0].id);
+    invalidateComparison();
+  }
+
+  function enqueueFiles(files: FileList | null) {
+    const selected = files ? Array.from(files) : [];
+    if (!selected.length) return;
+    setAdding(true);
+    const queued = additionQueue.current.then(() => addFiles(selected));
+    const settled = queued.catch(() => undefined);
+    additionQueue.current = settled;
+    void settled.finally(() => {
+      if (additionQueue.current === settled) setAdding(false);
+    });
+  }
+
+  function removeEntry(entry: ComparisonEntry) {
+    const remaining = entriesRef.current.filter((item) => item.id !== entry.id);
+    entriesRef.current = remaining;
+    setEntries(remaining);
+    if (referenceId === entry.id) setReferenceId(remaining[0]?.id ?? "");
+    invalidateComparison();
   }
 
   async function viewEntry(entry: ComparisonEntry) {
-    state.set({ loading: `Building ${entry.filename}`, error: undefined });
+    const loading = `Building ${entry.filename}`;
+    state.set({ loading, error: undefined });
     try {
       const display = await worker.request<DisplayStructure>({
         requestId: crypto.randomUUID(),
@@ -129,17 +215,20 @@ export function ComparePanel({
         disorderFilter: entry.disorderFilterSnapshot,
       });
       state.setStructureData(entry.structure, entry.prepared, display);
+      state.set({ disorderFilter: entry.disorderFilterSnapshot });
     } catch (error) {
       state.set({ error: (error as Error).message });
     } finally {
-      state.set({ loading: undefined });
+      state.clearLoading(loading);
     }
   }
 
   async function compare() {
     const reference = entries.find((entry) => entry.id === referenceId);
     if (!reference || entries.length < 2) return;
-    state.set({ loading: "Comparing local packing", error: undefined });
+    const generation = ++comparisonGeneration.current;
+    const loading = "Comparing local packing";
+    state.set({ loading, error: undefined });
     const next: ComparisonRow[] = [];
     for (const candidate of entries) {
       try {
@@ -149,12 +238,12 @@ export function ComparePanel({
           reference: {
             structure: reference.structure,
             prepared: reference.prepared,
-            disorderFilter: reference.disorderFilterSnapshot,
+            disorderFilter: disorderFilterFor(reference),
           },
           candidate: {
             structure: candidate.structure,
             prepared: candidate.prepared,
-            disorderFilter: candidate.disorderFilterSnapshot,
+            disorderFilter: disorderFilterFor(candidate),
           },
           options: { neighborCount, includeHydrogen },
         });
@@ -163,8 +252,10 @@ export function ComparePanel({
         next.push({ entryId: candidate.id, error: (error as Error).message });
       }
     }
-    setRows(next);
-    state.set({ loading: undefined });
+    if (generation === comparisonGeneration.current) {
+      setRows(next);
+      state.clearLoading(loading);
+    }
   }
 
   const best = rows
@@ -179,8 +270,12 @@ export function ComparePanel({
         Load 2–20 CIF structures in memory. Adding a comparison file does not
         replace the active view; use View explicitly.
       </p>
-      <button className="primary full" onClick={() => input.current?.click()}>
-        <FilePlus2 /> Add CIF structures
+      <button
+        className="primary full"
+        disabled={adding}
+        onClick={() => input.current?.click()}
+      >
+        <FilePlus2 /> {adding ? "Adding CIF structures…" : "Add CIF structures"}
       </button>
       <input
         ref={input}
@@ -189,7 +284,7 @@ export function ComparePanel({
         type="file"
         accept=".cif"
         onChange={(event) => {
-          void addFiles(event.target.files);
+          enqueueFiles(event.target.files);
           event.currentTarget.value = "";
         }}
       />
@@ -201,7 +296,10 @@ export function ComparePanel({
                 type="radio"
                 name="comparison-reference"
                 checked={referenceId === entry.id}
-                onChange={() => setReferenceId(entry.id)}
+                onChange={() => {
+                  setReferenceId(entry.id);
+                  invalidateComparison();
+                }}
               />
               <span>
                 <strong>{entry.filename}</strong>
@@ -219,15 +317,7 @@ export function ComparePanel({
             <button
               className="icon"
               aria-label={`Remove ${entry.filename} from comparison`}
-              onClick={() => {
-                setEntries((current) =>
-                  current.filter((item) => item.id !== entry.id),
-                );
-                setRows((current) =>
-                  current.filter((row) => row.entryId !== entry.id),
-                );
-                if (referenceId === entry.id) setReferenceId("");
-              }}
+              onClick={() => removeEntry(entry)}
             >
               <Trash2 />
             </button>
@@ -242,7 +332,10 @@ export function ComparePanel({
             min={4}
             max={32}
             value={neighborCount}
-            onChange={(event) => setNeighborCount(Number(event.target.value))}
+            onChange={(event) => {
+              setNeighborCount(Number(event.target.value));
+              invalidateComparison();
+            }}
           />
         </label>
         <label className="inline-check">
@@ -250,7 +343,10 @@ export function ComparePanel({
           <input
             type="checkbox"
             checked={includeHydrogen}
-            onChange={(event) => setIncludeHydrogen(event.target.checked)}
+            onChange={(event) => {
+              setIncludeHydrogen(event.target.checked);
+              invalidateComparison();
+            }}
           />
         </label>
       </div>
@@ -314,11 +410,15 @@ export function ComparePanel({
       <p className="analysis-note">
         This original descriptor compares normalized local molecular-neighbor
         centroid distance, orientation, and radial-shape fingerprints. It is
-        invariant to global translation, rotation, reflection, atom ordering,
-        origin choice, and repeated equivalent environments. It is not a
-        probability, polymorph classifier, or CCDC packing similarity; disorder
-        choices, missing atoms, periodic networks, and descriptor cutoffs limit
-        interpretation.
+        invariant to global translation, rotation, reflection, uniform scale,
+        atom ordering, origin choice, and repeated equivalent environments when
+        the perceived molecular graph and signatures remain fixed. Scaling raw
+        coordinates across absolute covalent bond-inference thresholds can
+        change connectivity and is not invariant. It is not a probability,
+        polymorph classifier, or CCDC packing similarity. Comparisons with more
+        than 128 distinct molecular environments per structure return N/A before
+        crystal-level assignment; disorder choices, missing atoms, periodic
+        networks, and descriptor cutoffs also limit interpretation.
       </p>
     </div>
   );

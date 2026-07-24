@@ -30,6 +30,7 @@ import {
 } from "../formats";
 import { CrystalViewer } from "../viewer/CrystalViewer";
 import { StructureWorkerClient } from "../workers/client";
+import type { WorkerRequest } from "../workers/protocol";
 import { Inspector } from "./Inspector";
 import { StructureInformationDialog } from "./StructureInformationDialog";
 import { useAppStore } from "./store";
@@ -77,16 +78,30 @@ export default function App() {
   const [comparisonCount, setComparisonCount] = useState(0);
   const [worker] = useState(() => new StructureWorkerClient());
   const loadGeneration = useRef(0);
+  const activeLoadRequest = useRef<string | undefined>(undefined);
 
   async function openFile(file: File) {
+    if (activeLoadRequest.current) worker.cancel(activeLoadRequest.current);
     const generation = ++loadGeneration.current;
+    const loading = `Reading ${file.name}`;
+    const isCurrent = () => generation === loadGeneration.current;
+    const request = async <T,>(payload: WorkerRequest): Promise<T> => {
+      activeLoadRequest.current = payload.requestId;
+      try {
+        return await worker.request<T>(payload);
+      } finally {
+        if (activeLoadRequest.current === payload.requestId)
+          activeLoadRequest.current = undefined;
+      }
+    };
+    state.set({ loading, error: undefined });
     try {
       validateFileSize(file.size);
-      state.set({ loading: `Reading ${file.name}`, error: undefined });
       const text = await file.text();
+      if (!isCurrent()) return;
       const format = detectFormat(file.name, text);
       let choice: string | number | undefined;
-      const inspection = await worker.request<{
+      const inspection = await request<{
         cifBlocks?: string[];
         pdbModels?: number;
       }>({
@@ -95,19 +110,26 @@ export default function App() {
         format,
         text,
       });
+      if (!isCurrent()) return;
       if ((inspection.cifBlocks?.length ?? 0) > 1) {
+        if (!isCurrent()) return;
         const blocks = inspection.cifBlocks!;
-        choice =
-          window.prompt(
-            `Choose a CIF data block:\n${blocks.join("\n")}`,
-            blocks[0],
-          ) ?? undefined;
-      } else if ((inspection.pdbModels ?? 0) > 1) {
-        choice = Number(
-          window.prompt(`Choose PDB model 1–${inspection.pdbModels}`, "1") ?? 1,
+        const selected = window.prompt(
+          `Choose a CIF data block:\n${blocks.join("\n")}`,
+          blocks[0],
         );
+        if (selected === null || !isCurrent()) return;
+        choice = selected;
+      } else if ((inspection.pdbModels ?? 0) > 1) {
+        if (!isCurrent()) return;
+        const selected = window.prompt(
+          `Choose PDB model 1–${inspection.pdbModels}`,
+          "1",
+        );
+        if (selected === null || !isCurrent()) return;
+        choice = Number(selected);
       }
-      const structure = await worker.request<CrystalStructure>({
+      const structure = await request<CrystalStructure>({
         requestId: crypto.randomUUID(),
         type: "parse",
         text,
@@ -115,31 +137,32 @@ export default function App() {
         format,
         choice,
       });
-      const prepared = await worker.request<PreparedStructure>({
+      if (!isCurrent()) return;
+      const prepared = await request<PreparedStructure>({
         requestId: crypto.randomUUID(),
         type: "prepare",
         structure,
       });
-      const display = await worker.request<DisplayStructure>({
+      if (!isCurrent()) return;
+      const display = await request<DisplayStructure>({
         requestId: crypto.randomUUID(),
         type: "build-display",
         structure,
         prepared,
         settings: defaultPacking(structure),
       });
-      if (generation !== loadGeneration.current) return;
+      if (!isCurrent()) return;
       state.setStructureData(structure, prepared, display);
       setAnnounce(
         `${file.name} loaded with ${structure.atoms.length} source atoms`,
       );
     } catch (error) {
-      if (generation === loadGeneration.current) {
+      if (isCurrent()) {
         state.set({ error: (error as Error).message });
         setAnnounce(`Load failure: ${(error as Error).message}`);
       }
     } finally {
-      if (generation === loadGeneration.current)
-        state.set({ loading: undefined });
+      if (isCurrent()) state.clearLoading(loading);
     }
   }
   async function openSample(file: string) {

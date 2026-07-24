@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Search, X } from "lucide-react";
+import { disorderLabel, symmetryOperationLabel } from "./structureLabels";
 import { useAppStore } from "./store";
 
 export function StructureInformationDialog() {
@@ -177,15 +178,11 @@ export function StructureInformationDialog() {
                             .join(", ")}
                         </td>
                         <td>{atom.occupancy.toFixed(3)}</td>
-                        <td>
-                          {atom.disorderAssembly && atom.disorderGroup
-                            ? `${atom.disorderAssembly}/${atom.disorderGroup}`
-                            : "Common"}
-                        </td>
+                        <td>{disorderLabel(atom)}</td>
                         <td>
                           {atom.componentTemplateId} · {atom.componentKind}
                         </td>
-                        <td>{atom.representativeSymmetryOperationId + 1}</td>
+                        <td>{symmetryOperationLabel(state.structure, atom)}</td>
                         <td>{atom.componentInstanceId}</td>
                         <td>
                           <button

@@ -107,11 +107,132 @@ C1 C1 1_555 1_655
     expect(prepared.bonds[0].shiftAToB).toEqual([1, 0, 0]);
   });
 
-  it("infers a bond to a site's own periodic image", () => {
-    const structure = readCif(`data_self_image
-_cell_length_a 1.4
+  it("uses actual identity for an omitted explicit-bond endpoint", () => {
+    const structure = readCif(`data_partial_symmetry
+_cell_length_a 10
 _cell_length_b 10
 _cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_space_group_symop_operation_xyz
+'-x,y,z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C1 C .1 0 0
+C2 C .2 0 0
+loop_
+_geom_bond_atom_site_label_1
+_geom_bond_atom_site_label_2
+_geom_bond_site_symmetry_2
+C1 C2 1_555
+`);
+    expect(structure.symmetryOperations[0].sourceOrdinal).toBe(0);
+    expect(structure.explicitBonds[0].symmetryA).toBeUndefined();
+    expect(structure.explicitBonds[0].symmetryB).toEqual({
+      operationOrdinal: 1,
+      cellOffset: [0, 0, 0],
+    });
+    const prepared = buildPreparedStructure(structure);
+    const sites = new Map(prepared.sites.map((site) => [site.id, site]));
+    expect(
+      prepared.bonds
+        .filter((bond) => bond.source === "explicit")
+        .map((bond) => {
+          const a = sites.get(bond.siteA)!.wrappedFractional[0];
+          const b = sites.get(bond.siteB)!.wrappedFractional[0];
+          return `${a.toFixed(1)}:${b.toFixed(1)}`;
+        })
+        .sort(),
+    ).toEqual(["0.1:0.8", "0.9:0.2"]);
+  });
+
+  it("resolves non-sequential declared symmetry operation IDs", () => {
+    const structure = readCif(`data_declared_symmetry_ids
+_cell_length_a 10
+_cell_length_b 10
+_cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_space_group_symop_id
+_space_group_symop_operation_xyz
+3 'x,y,z'
+7 '-x,y,z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C1 C .1 0 0
+C2 C .2 0 0
+loop_
+_geom_bond_atom_site_label_1
+_geom_bond_atom_site_label_2
+_geom_bond_site_symmetry_2
+C1 C2 7
+`);
+    expect(
+      structure.symmetryOperations.map((operation) => operation.sourceOrdinal),
+    ).toEqual([3, 7]);
+    const prepared = buildPreparedStructure(structure);
+    const sites = new Map(prepared.sites.map((site) => [site.id, site]));
+    expect(
+      prepared.bonds
+        .filter((bond) => bond.source === "explicit")
+        .map((bond) => {
+          const a = sites.get(bond.siteA)!.wrappedFractional[0];
+          const b = sites.get(bond.siteB)!.wrappedFractional[0];
+          return `${a.toFixed(1)}:${b.toFixed(1)}`;
+        })
+        .sort(),
+    ).toEqual(["0.1:0.8", "0.9:0.2"]);
+  });
+
+  it("accepts an integer-translated identity for omitted bond symmetry", () => {
+    const structure = readCif(`data_integer_identity
+_cell_length_a 10
+_cell_length_b 10
+_cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_space_group_symop_operation_xyz
+'x+1,y,z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C1 C .1 0 0
+C2 C .2 0 0
+loop_
+_geom_bond_atom_site_label_1
+_geom_bond_atom_site_label_2
+C1 C2
+`);
+    expect(structure.symmetryOperations).toHaveLength(1);
+    expect(structure.symmetryOperations[0].sourceExpression).toBe("x+1,y,z");
+    const prepared = buildPreparedStructure(structure);
+    expect(
+      prepared.bonds.filter((bond) => bond.source === "explicit"),
+    ).toHaveLength(1);
+  });
+
+  it("infers every independent bond to a site's periodic images", () => {
+    const structure = readCif(`data_self_image
+_cell_length_a 1.4
+_cell_length_b 1.4
+_cell_length_c 1.4
 _cell_angle_alpha 90
 _cell_angle_beta 90
 _cell_angle_gamma 90
@@ -124,11 +245,120 @@ _atom_site_fract_z
 C1 C 0 0 0
 `);
     const prepared = buildPreparedStructure(structure);
-    expect(prepared.bonds).toHaveLength(1);
-    expect(prepared.bonds[0].siteA).toBe(prepared.bonds[0].siteB);
-    expect(prepared.bonds[0].shiftAToB).not.toEqual([0, 0, 0]);
+    expect(prepared.bonds).toHaveLength(3);
+    expect(prepared.bonds.every((bond) => bond.siteA === bond.siteB)).toBe(
+      true,
+    );
+    expect(
+      prepared.bonds.map((bond) =>
+        bond.shiftAToB.map((value) => Math.abs(value)),
+      ),
+    ).toEqual([
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ]);
+    expect(prepared.components[0].kind).toBe("periodic-network");
+    expect(prepared.components[0].networkRank).toBe(3);
+  });
+
+  it("retains both covalent images of a distinct-site chain pair", () => {
+    const structure = readCif(`data_distinct_chain
+_cell_length_a 2.8
+_cell_length_b 10
+_cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C1 C 0 0 0
+C2 C .5 0 0
+`);
+    const prepared = buildPreparedStructure(structure);
+    expect(prepared.bonds).toHaveLength(2);
+    expect(
+      prepared.bonds.map((bond) => bond.shiftAToB[0]).sort((a, b) => a - b),
+    ).toEqual([-1, 0]);
     expect(prepared.components[0].kind).toBe("periodic-network");
     expect(prepared.components[0].networkRank).toBe(1);
+  });
+
+  it("retains inferred shifts alongside an explicit edge for the same site pair", () => {
+    const structure = readCif(`data_explicit_and_inferred_chain
+_cell_length_a 2.8
+_cell_length_b 10
+_cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_space_group_symop_operation_xyz
+'x,y,z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C1 C 0 0 0
+C2 C .5 0 0
+loop_
+_geom_bond_atom_site_label_1
+_geom_bond_atom_site_label_2
+_geom_bond_site_symmetry_1
+_geom_bond_site_symmetry_2
+C1 C2 1_555 1_555
+`);
+    const prepared = buildPreparedStructure(structure);
+    expect(
+      prepared.bonds.map((bond) => ({
+        source: bond.source,
+        shift: bond.shiftAToB,
+      })),
+    ).toEqual([
+      { source: "explicit", shift: [0, 0, 0] },
+      { source: "inferred", shift: [-1, 0, 0] },
+    ]);
+    expect(
+      new Set(
+        prepared.bonds.map(
+          (bond) => `${bond.siteA}:${bond.siteB}:${bond.shiftAToB.join(",")}`,
+        ),
+      ).size,
+    ).toBe(prepared.bonds.length);
+    expect(prepared.components[0].kind).toBe("periodic-network");
+    expect(prepared.components[0].networkRank).toBe(1);
+  });
+
+  it("infers a multi-direction network from all distinct-site images", () => {
+    const structure = readCif(`data_distinct_network
+_cell_length_a 2.8
+_cell_length_b 2.8
+_cell_length_c 2.8
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C0 C 0 0 0
+CX C .5 0 0
+CY C 0 .5 0
+CZ C 0 0 .5
+`);
+    const prepared = buildPreparedStructure(structure);
+    expect(prepared.bonds).toHaveLength(6);
+    expect(prepared.components).toHaveLength(1);
+    expect(prepared.components[0].kind).toBe("periodic-network");
+    expect(prepared.components[0].networkRank).toBe(3);
   });
 
   it("retains special-position operation aliases", () => {

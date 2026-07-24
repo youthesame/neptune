@@ -4,7 +4,6 @@ import {
   assignSelectedComponentColor,
   clearSelectedColors,
   emptyColorOverrides,
-  pruneColorOverrides,
 } from "../core/colors";
 import type {
   AtomColorOverrides,
@@ -71,6 +70,7 @@ interface State {
   ) => void;
   setPacking: (packing: PackingSettings) => void;
   setDisorderFilter: (filter: DisorderFilter) => void;
+  clearLoading: (owner: string) => void;
   set: (patch: Partial<State>) => void;
   toggleAtomSelection: (stableId: string) => void;
   toggleAtomSelections: (stableIds: readonly string[]) => void;
@@ -142,14 +142,11 @@ export const useAppStore = create<State>((set, get) => ({
     if (!structure || !prepared) return;
     try {
       const display = rebuild(structure, prepared, packing, disorderFilter);
-      const colors = pruneColorOverrides(get(), display.atoms);
       const liveIds = new Set(display.atoms.map((atom) => atom.stableId));
       set({
         packing,
         display,
         selectedAtomIds: get().selectedAtomIds.filter((id) => liveIds.has(id)),
-        atomColorOverrides: colors.atomColorOverrides,
-        componentColorOverrides: colors.componentColorOverrides,
         measurements: [],
         contacts: [],
         error: undefined,
@@ -165,13 +162,11 @@ export const useAppStore = create<State>((set, get) => ({
     try {
       const display = rebuild(structure, prepared, packing, disorderFilter);
       const liveIds = new Set(display.atoms.map((atom) => atom.stableId));
-      const colors = pruneColorOverrides(get(), display.atoms);
       set({
         disorderFilter,
         display,
         selectedAtomIds: get().selectedAtomIds.filter((id) => liveIds.has(id)),
-        atomColorOverrides: colors.atomColorOverrides,
-        componentColorOverrides: colors.componentColorOverrides,
+        measurements: [],
         contacts: [],
         error: undefined,
       });
@@ -179,6 +174,8 @@ export const useAppStore = create<State>((set, get) => ({
       set({ error: (error as Error).message });
     }
   },
+  clearLoading: (owner) =>
+    set((state) => (state.loading === owner ? { loading: undefined } : {})),
   set: (patch) => set(patch),
   toggleAtomSelection: (stableId) =>
     set((state) => ({

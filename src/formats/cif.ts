@@ -363,27 +363,77 @@ export function readCif(
       ),
     });
   }
-  const expressions = [
-    ...loopRows(block, "_space_group_symop_").map((r) =>
-      valueOf(r, "_space_group_symop_operation_xyz"),
-    ),
-    ...loopRows(block, "_symmetry_equiv_").map((r) =>
-      valueOf(r, "_symmetry_equiv_pos_as_xyz"),
-    ),
-  ].filter((x): x is string => !!x && !missing(x));
-  if (expressions.length > MAX_SYMMETRY_OPERATIONS)
+  const modernOperationRows = loopRows(block, "_space_group_symop_");
+  const legacyOperationRows = loopRows(block, "_symmetry_equiv_");
+  if (
+    modernOperationRows.length + legacyOperationRows.length >
+    MAX_SYMMETRY_OPERATIONS
+  )
     throw new Error(
       `CIF exceeds the ${MAX_SYMMETRY_OPERATIONS} symmetry-operation safety limit`,
     );
+  const hasDeclaredIds = modernOperationRows.some(
+    (row) => row["_space_group_symop_id"] !== undefined,
+  );
+  const usedOrdinals = new Set<number>();
+  const operationInputs: { expression: string; sourceOrdinal: number }[] = [];
+  const addOperation = (
+    row: Record<string, string>,
+    expressionTag: string,
+    fallbackOrdinal: number,
+    declaredIdTag?: string,
+  ) => {
+    const expression = valueOf(row, expressionTag);
+    if (!expression || missing(expression)) return;
+    const rawId = declaredIdTag ? valueOf(row, declaredIdTag) : undefined;
+    let sourceOrdinal = fallbackOrdinal;
+    if (rawId !== undefined && !missing(rawId)) {
+      const declared = Number(rawId);
+      if (!Number.isInteger(declared) || declared <= 0) {
+        warnings.push({
+          severity: "warning",
+          category: "source",
+          message: `Ignored symmetry operation '${expression}' with invalid declared ID '${rawId}'`,
+        });
+        return;
+      }
+      sourceOrdinal = declared;
+    }
+    if (usedOrdinals.has(sourceOrdinal)) {
+      warnings.push({
+        severity: "warning",
+        category: "source",
+        message: `Ignored duplicate symmetry operation ID ${sourceOrdinal}`,
+      });
+      return;
+    }
+    usedOrdinals.add(sourceOrdinal);
+    operationInputs.push({ expression, sourceOrdinal });
+  };
+  modernOperationRows.forEach((row, index) =>
+    addOperation(
+      row,
+      "_space_group_symop_operation_xyz",
+      index + 1,
+      hasDeclaredIds ? "_space_group_symop_id" : undefined,
+    ),
+  );
+  legacyOperationRows.forEach((row, index) =>
+    addOperation(
+      row,
+      "_symmetry_equiv_pos_as_xyz",
+      modernOperationRows.length + index + 1,
+    ),
+  );
   const valid = [];
-  for (const [i, expr] of expressions.entries())
+  for (const { expression, sourceOrdinal } of operationInputs)
     try {
-      valid.push(parseSymmetryOperation(expr, i, cell));
+      valid.push(parseSymmetryOperation(expression, sourceOrdinal - 1, cell));
     } catch (e) {
       warnings.push({
         severity: "warning",
         category: "source",
-        message: `Invalid symmetry operation '${expr}': ${(e as Error).message}`,
+        message: `Invalid symmetry operation '${expression}': ${(e as Error).message}`,
       });
     }
   const symmetryOperations = valid.length
@@ -397,9 +447,11 @@ export function readCif(
         "No valid explicit symmetry operations; identity-only expansion is active",
     });
   const labelMap = new Map<string, number[]>();
-  atoms.forEach((a) =>
-    labelMap.set(a.label, [...(labelMap.get(a.label) ?? []), a.id]),
-  );
+  for (const atom of atoms) {
+    const ids = labelMap.get(atom.label);
+    if (ids) ids.push(atom.id);
+    else labelMap.set(atom.label, [atom.id]);
+  }
   const bonds: SourceBond[] = [];
   for (const row of loopRows(block, "_geom_bond_")) {
     const a = valueOf(row, "_geom_bond_atom_site_label_1"),
@@ -476,7 +528,7 @@ function parseBondSiteSymmetry(
   value: string | undefined,
   operations: readonly SymmetryOperation[],
 ) {
-  if (!value || missing(value) || value === "1_555") return undefined;
+  if (!value || missing(value)) return undefined;
   const match = value.match(/^(\d+)(?:_([0-9])([0-9])([0-9]))?$/);
   if (!match) throw new Error(`Invalid CIF bond symmetry code: ${value}`);
   const operationOrdinal = Number(match[1]);
