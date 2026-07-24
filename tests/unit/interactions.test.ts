@@ -14,7 +14,7 @@ const modifiers = (
 describe("viewer interaction helpers", () => {
   it("routes exactly one pointerdown modifier and rejects combinations", () => {
     expect(routeLeftDrag(modifiers())).toBe("rotate");
-    expect(routeLeftDrag(modifiers({ shift: true }))).toBe("rotate");
+    expect(routeLeftDrag(modifiers({ shift: true }))).toBe("rotate-plane");
     expect(routeLeftDrag(modifiers({ meta: true }))).toBe("pan");
     expect(routeLeftDrag(modifiers({ alt: true }))).toBe("lasso");
     expect(routeLeftDrag(modifiers({ ctrl: true }))).toBe("zoom");

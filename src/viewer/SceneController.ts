@@ -222,6 +222,7 @@ export class SceneController {
     gesture.previousX = event.clientX;
     gesture.previousY = event.clientY;
     if (gesture.action === "rotate") this.rotateStructure(event);
+    else if (gesture.action === "rotate-plane") this.rotateInViewPlane(dx);
     else if (gesture.action === "pan") this.panCamera(dx, dy);
     else if (gesture.action === "zoom") this.zoomCamera(dy);
     else if (gesture.action === "lasso") {
@@ -342,6 +343,18 @@ export class SceneController {
       .multiply(localRotation)
       .multiply(cameraRotation.invert());
     this.rotatablePivot.quaternion.premultiply(worldRotation).normalize();
+    this.render();
+  }
+
+  private rotateInViewPlane(dx: number) {
+    if (!dx) return;
+    const viewAxis = new THREE.Vector3();
+    this.camera.getWorldDirection(viewAxis);
+    const rotation = new THREE.Quaternion().setFromAxisAngle(
+      viewAxis.normalize(),
+      -dx * 0.01,
+    );
+    this.rotatablePivot.quaternion.premultiply(rotation).normalize();
     this.render();
   }
 

@@ -3,7 +3,8 @@ export interface CanvasPoint {
   readonly y: number;
 }
 
-export type LeftDragAction = "rotate" | "pan" | "lasso" | "zoom" | "noop";
+export type LeftDragAction =
+  "rotate" | "rotate-plane" | "pan" | "lasso" | "zoom" | "noop";
 
 export interface ModifierState {
   readonly shift: boolean;
@@ -20,7 +21,7 @@ export const routeLeftDrag = ({
 }: ModifierState): LeftDragAction => {
   const count = Number(shift) + Number(meta) + Number(alt) + Number(ctrl);
   if (count > 1) return "noop";
-  if (shift) return "rotate";
+  if (shift) return "rotate-plane";
   if (meta) return "pan";
   if (alt) return "lasso";
   if (ctrl) return "zoom";

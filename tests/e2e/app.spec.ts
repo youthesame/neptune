@@ -326,7 +326,7 @@ test("renders colored axes and visible selection rims in every style and theme",
   }
 });
 
-test("rotates structure, cell, and axes together with plain or Shift drag", async ({
+test("uses trackball drag and constrains Shift drag to the view plane", async ({
   page,
 }) => {
   await openSodiumChloride(page);
@@ -368,28 +368,43 @@ test("rotates structure, cell, and axes together with plain or Shift drag", asyn
   const quaternionAfterPlain = await viewer.getAttribute(
     "data-structure-quaternion",
   );
-  const referenceAfterPlain = await viewer.getAttribute(
-    "data-reference-projection",
-  );
-  const structureAfterPlain = await viewer.getAttribute(
-    "data-structure-projection",
-  );
+  const referenceAfterPlain = JSON.parse(
+    (await viewer.getAttribute("data-reference-projection"))!,
+  ) as number[][];
+  const structureAfterPlain = JSON.parse(
+    (await viewer.getAttribute("data-structure-projection"))!,
+  ) as number[][];
   await dragWithModifier(page, "Shift", center, {
-    x: center.x - 70,
-    y: center.y + 45,
+    x: center.x + 80,
+    y: center.y,
   });
   await expect(viewer).not.toHaveAttribute(
     "data-structure-quaternion",
     quaternionAfterPlain!,
   );
-  await expect(viewer).not.toHaveAttribute(
-    "data-reference-projection",
-    referenceAfterPlain!,
+  const referenceAfterShift = JSON.parse(
+    (await viewer.getAttribute("data-reference-projection"))!,
+  ) as number[][];
+  const structureAfterShift = JSON.parse(
+    (await viewer.getAttribute("data-structure-projection"))!,
+  ) as number[][];
+  expect(referenceAfterShift.map((point) => point.slice(0, 2))).not.toEqual(
+    referenceAfterPlain.map((point) => point.slice(0, 2)),
   );
-  await expect(viewer).not.toHaveAttribute(
-    "data-structure-projection",
-    structureAfterPlain!,
+  expect(structureAfterShift.map((point) => point.slice(0, 2))).not.toEqual(
+    structureAfterPlain.map((point) => point.slice(0, 2)),
   );
+  for (let index = 0; index < referenceAfterPlain.length; index += 1)
+    expect(referenceAfterShift[index][2]).toBeCloseTo(
+      referenceAfterPlain[index][2],
+      5,
+    );
+  for (let index = 0; index < structureAfterPlain.length; index += 1)
+    expect(structureAfterShift[index][2]).toBeCloseTo(
+      structureAfterPlain[index][2],
+      5,
+    );
+  await expect(viewer).toHaveAttribute("data-camera-position", initialCamera!);
   await page.screenshot({
     path: "test-results/rigid-model-rotation.png",
     fullPage: true,
