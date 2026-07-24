@@ -748,15 +748,6 @@ function SelectionEditor() {
   const resolvedStyle = mixedStyles
     ? "mixed"
     : (firstStyle ?? "inherit-global");
-  const [styleDraft, setStyleDraft] = useState<
-    AtomDisplayStyle | "inherit-global" | "mixed"
-  >();
-  const style = styleDraft ?? resolvedStyle;
-  const applyStyle = () => {
-    if (style === "inherit-global") state.clearSelectedStyleOverrides();
-    else if (style !== "mixed") state.applySelectedStyle(style);
-    setStyleDraft(undefined);
-  };
   return (
     <div className="panel-content selection-editor">
       <header className="selection-editor-header">
@@ -777,13 +768,14 @@ function SelectionEditor() {
           Display style
           <select
             aria-label="Selected atom display style"
-            value={style}
-            onChange={(event) =>
-              setStyleDraft(
-                event.target.value as
-                  AtomDisplayStyle | "inherit-global" | "mixed",
-              )
-            }
+            value={resolvedStyle}
+            onChange={(event) => {
+              const style = event.target.value as
+                AtomDisplayStyle | "inherit-global";
+              if (style === "inherit-global")
+                state.clearSelectedStyleOverrides();
+              else state.applySelectedStyle(style);
+            }}
           >
             {mixedStyles && (
               <option value="mixed" disabled>
@@ -798,29 +790,10 @@ function SelectionEditor() {
             ))}
           </select>
         </label>
-        <button
-          className="primary full"
-          onClick={applyStyle}
-          disabled={!selected.length || style === "mixed"}
-        >
-          Apply style
-        </button>
-        <button
-          className="full"
-          onClick={() => {
-            state.clearSelectedStyleOverrides();
-            setStyleDraft(undefined);
-          }}
-        >
+        <button className="full" onClick={state.clearSelectedStyleOverrides}>
           Clear selected style overrides
         </button>
-        <button
-          className="full"
-          onClick={() => {
-            state.resetStyleOverrides();
-            setStyleDraft(undefined);
-          }}
-        >
+        <button className="full" onClick={state.resetStyleOverrides}>
           Reset all style overrides
         </button>
         <p className="hint">

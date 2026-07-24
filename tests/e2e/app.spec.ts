@@ -245,6 +245,9 @@ test("toggles multiple selections and keeps style and color overrides independen
   const sceneRevision = await viewer.getAttribute("data-scene-revision");
   await page.getByRole("button", { name: "Edit selection" }).click();
   const styleSelect = page.getByLabel("Selected atom display style");
+  await expect(page.getByRole("button", { name: "Apply style" })).toHaveCount(
+    0,
+  );
   for (const style of [
     "ball-and-stick",
     "stick",
@@ -253,12 +256,10 @@ test("toggles multiple selections and keeps style and color overrides independen
     "atom-only",
   ]) {
     await styleSelect.selectOption(style);
-    await page.getByRole("button", { name: "Apply style" }).click();
     await expect(viewer).toHaveAttribute("data-style-override-count", "2");
     await expect(viewer).toHaveAttribute("data-scene-revision", sceneRevision!);
   }
   await styleSelect.selectOption("inherit-global");
-  await page.getByRole("button", { name: "Apply style" }).click();
   await expect(viewer).toHaveAttribute("data-style-override-count", "0");
 
   await page
@@ -266,7 +267,6 @@ test("toggles multiple selections and keeps style and color overrides independen
     .fill("#ff3366");
   await page.getByRole("button", { name: "Color selected atoms" }).click();
   await styleSelect.selectOption("wireframe");
-  await page.getByRole("button", { name: "Apply style" }).click();
   await page.getByRole("button", { name: "Reset all custom colors" }).click();
   await expect(viewer).toHaveAttribute("data-style-override-count", "2");
   await page.getByRole("button", { name: "Reset all style overrides" }).click();
@@ -326,7 +326,7 @@ test("renders colored axes and visible selection rims in every style and theme",
   }
 });
 
-test("routes Mercury-style gestures while fixed references stay fixed", async ({
+test("rotates structure, cell, and axes together with plain or Shift drag", async ({
   page,
 }) => {
   await openSodiumChloride(page);
@@ -340,36 +340,60 @@ test("routes Mercury-style gestures while fixed references stay fixed", async ({
     "data-structure-quaternion",
   );
   const initialCamera = await viewer.getAttribute("data-camera-position");
+  const initialReference = await viewer.getAttribute(
+    "data-reference-projection",
+  );
+  const initialStructure = await viewer.getAttribute(
+    "data-structure-projection",
+  );
   await page.mouse.move(center.x, center.y);
   await page.mouse.down();
   await page.mouse.move(endPoint.x, endPoint.y, { steps: 8 });
   await page.mouse.up();
   await page.waitForTimeout(50);
-  await expect(viewer).toHaveAttribute(
+  await expect(viewer).not.toHaveAttribute(
     "data-structure-quaternion",
     initialQuaternion!,
   );
   await expect(viewer).toHaveAttribute("data-camera-position", initialCamera!);
+  await expect(viewer).not.toHaveAttribute(
+    "data-reference-projection",
+    initialReference!,
+  );
+  await expect(viewer).not.toHaveAttribute(
+    "data-structure-projection",
+    initialStructure!,
+  );
 
-  const referenceBefore = await viewer.getAttribute(
+  const quaternionAfterPlain = await viewer.getAttribute(
+    "data-structure-quaternion",
+  );
+  const referenceAfterPlain = await viewer.getAttribute(
     "data-reference-projection",
   );
-  const structureBefore = await viewer.getAttribute(
+  const structureAfterPlain = await viewer.getAttribute(
     "data-structure-projection",
   );
-  await dragWithModifier(page, "Shift", center, endPoint);
+  await dragWithModifier(page, "Shift", center, {
+    x: center.x - 70,
+    y: center.y + 45,
+  });
   await expect(viewer).not.toHaveAttribute(
     "data-structure-quaternion",
-    initialQuaternion!,
+    quaternionAfterPlain!,
   );
-  await expect(viewer).toHaveAttribute(
+  await expect(viewer).not.toHaveAttribute(
     "data-reference-projection",
-    referenceBefore!,
+    referenceAfterPlain!,
   );
   await expect(viewer).not.toHaveAttribute(
     "data-structure-projection",
-    structureBefore!,
+    structureAfterPlain!,
   );
+  await page.screenshot({
+    path: "test-results/rigid-model-rotation.png",
+    fullPage: true,
+  });
 
   const cameraBeforePan = await numericAttribute(
     viewer,

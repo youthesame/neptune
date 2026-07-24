@@ -44,6 +44,7 @@ interface PointerGesture {
   previousY: number;
   maxDistanceSquared: number;
   action: LeftDragAction;
+  pickOnClick: boolean;
   lasso: CanvasPoint[];
 }
 interface Options {
@@ -128,7 +129,7 @@ export class SceneController {
       this.overlayGroup,
       this.selectionGroup,
     );
-    this.rotatablePivot.add(this.rotatableContent);
+    this.rotatablePivot.add(this.rotatableContent, this.referenceGroup);
     this.referenceGroup.add(
       this.cellGroup,
       this.axesGroup,
@@ -136,7 +137,6 @@ export class SceneController {
     );
     this.scene.add(
       this.rotatablePivot,
-      this.referenceGroup,
       this.key,
       this.key.target,
       this.fill,
@@ -194,6 +194,8 @@ export class SceneController {
       previousY: event.clientY,
       maxDistanceSquared: 0,
       action,
+      pickOnClick:
+        !event.shiftKey && !event.metaKey && !event.altKey && !event.ctrlKey,
       lasso: action === "lasso" ? [point] : [],
     };
     this.trackballPrevious =
@@ -240,7 +242,7 @@ export class SceneController {
       if (isUsableLasso(points))
         this.options.onLassoSelect(this.atomsInLasso(points));
     } else if (
-      gesture.action === "plain" &&
+      gesture.pickOnClick &&
       isClickDistance(gesture.maxDistanceSquared)
     ) {
       this.options.onPick(this.raycast(event), false);
@@ -488,6 +490,7 @@ export class SceneController {
       .multiplyScalar(1 / Math.max(1, this.visibleAtoms.length));
     this.rotatablePivot.position.copy(centroid);
     this.rotatableContent.position.copy(centroid).multiplyScalar(-1);
+    this.referenceGroup.position.copy(this.rotatableContent.position);
     this.rotatableFitPoints = this.visibleAtoms.map((atom) =>
       new THREE.Vector3().fromArray(atom.cartesian),
     );
@@ -1055,8 +1058,12 @@ export class SceneController {
     if (!this.display?.cell) return;
     const view = getCrystallographicView(this.display.cell, axis);
     this.fitWithBasis(
-      new THREE.Vector3().fromArray(view.forward),
-      new THREE.Vector3().fromArray(view.up),
+      new THREE.Vector3()
+        .fromArray(view.forward)
+        .applyQuaternion(this.rotatablePivot.quaternion),
+      new THREE.Vector3()
+        .fromArray(view.up)
+        .applyQuaternion(this.rotatablePivot.quaternion),
     );
   }
   center(stableId: string) {
@@ -1143,8 +1150,11 @@ export class SceneController {
       .map((item) => item.toFixed(6))
       .join(",");
     this.container.dataset.orthographicZoom = this.orthographic.zoom.toFixed(6);
+    this.referenceGroup.updateWorldMatrix(true, false);
     this.container.dataset.referenceProjection = JSON.stringify(
-      this.referenceProbePoints.map((point) => project(point)),
+      this.referenceProbePoints.map((point) =>
+        project(this.referenceGroup.localToWorld(point.clone())),
+      ),
     );
     this.container.dataset.structureProjection = JSON.stringify(
       this.visibleAtoms

@@ -94,7 +94,6 @@ local(
         .click();
       await page.getByRole("button", { name: "Edit selection" }).click();
       await page.getByLabel("Selected atom display style").selectOption(style);
-      await page.getByRole("button", { name: "Apply style" }).click();
       await page.getByRole("button", { name: "Clear selection" }).click();
     }
     await page.getByRole("button", { name: "Structure information" }).click();

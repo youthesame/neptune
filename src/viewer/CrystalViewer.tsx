@@ -182,10 +182,10 @@ export function CrystalViewer() {
     >
       <div id="viewer-interaction-help" className="tool-instruction">
         {state.tool === "select"
-          ? "Click atom: toggle · Shift-drag: rotate structure · Command/Meta-drag: pan · Option/Alt-drag: lasso · Ctrl-drag: zoom · Plain drag: no action"
+          ? "Click atom: toggle · Drag or Shift-drag: rotate model · Command/Meta-drag: pan · Option/Alt-drag: lasso · Ctrl-drag: zoom"
           : `${state.tool}: click atom ${state.selectedAtomIds.length + 1} of ${
               { distance: 2, angle: 3, torsion: 4 }[state.tool]
-            } · Shift-drag rotate · Command/Meta-drag pan · Option/Alt-drag lasso · Ctrl-drag zoom · Plain drag no action`}
+            } · Drag or Shift-drag rotate · Command/Meta-drag pan · Option/Alt-drag lasso · Ctrl-drag zoom`}
       </div>
       {lasso && lasso.length > 1 && (
         <svg className="selection-lasso" aria-hidden="true">
