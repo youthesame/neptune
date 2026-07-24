@@ -1,13 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../app/store";
 import { SceneController } from "./SceneController";
-
-interface RectangleBounds {
-  readonly left: number;
-  readonly top: number;
-  readonly right: number;
-  readonly bottom: number;
-}
+import type { CanvasPoint } from "./interactions";
 
 function handleScenePick(id: number | undefined, modified: boolean) {
   const state = useAppStore.getState();
@@ -22,7 +16,7 @@ export function CrystalViewer() {
   const ref = useRef<HTMLDivElement>(null);
   const controller = useRef<SceneController | null>(null);
   const [hovered, setHovered] = useState<number>();
-  const [rectangle, setRectangle] = useState<RectangleBounds>();
+  const [lasso, setLasso] = useState<readonly CanvasPoint[]>();
   const state = useAppStore();
 
   useEffect(() => {
@@ -30,8 +24,8 @@ export function CrystalViewer() {
     controller.current = new SceneController(ref.current, {
       onPick: handleScenePick,
       onHover: setHovered,
-      onRectangle: setRectangle,
-      onBoxSelect: (instanceIds) => {
+      onLasso: setLasso,
+      onLassoSelect: (instanceIds) => {
         const current = useAppStore.getState();
         const stableIds = instanceIds
           .map((id) => current.display?.atoms[id]?.stableId)
@@ -188,22 +182,17 @@ export function CrystalViewer() {
     >
       <div id="viewer-interaction-help" className="tool-instruction">
         {state.tool === "select"
-          ? "Click atoms to toggle · Shift-drag to box select · Drag to rotate"
-          : `${state.tool}: select atom ${state.selectedAtomIds.length + 1} of ${
+          ? "Click atom: toggle · Shift-drag: rotate structure · Command/Meta-drag: pan · Option/Alt-drag: lasso · Ctrl-drag: zoom · Plain drag: no action"
+          : `${state.tool}: click atom ${state.selectedAtomIds.length + 1} of ${
               { distance: 2, angle: 3, torsion: 4 }[state.tool]
-            }`}
+            } · Shift-drag rotate · Command/Meta-drag pan · Option/Alt-drag lasso · Ctrl-drag zoom · Plain drag no action`}
       </div>
-      {rectangle && (
-        <div
-          className="selection-rectangle"
-          aria-hidden="true"
-          style={{
-            left: rectangle.left,
-            top: rectangle.top,
-            width: rectangle.right - rectangle.left,
-            height: rectangle.bottom - rectangle.top,
-          }}
-        />
+      {lasso && lasso.length > 1 && (
+        <svg className="selection-lasso" aria-hidden="true">
+          <polygon
+            points={lasso.map((point) => `${point.x},${point.y}`).join(" ")}
+          />
+        </svg>
       )}
       {hoverAtom && (
         <div className="hover-card">

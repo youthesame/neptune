@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
-import { ArrowLeft, Ruler } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { contactsToCsv } from "../core/contacts";
 import {
   disorderAssemblyKey,
@@ -320,7 +320,6 @@ function AnalyzePanel({ worker }: { worker: StructureWorkerClient }) {
         <button
           onClick={() => state.set({ tool: "distance", selectedAtomIds: [] })}
         >
-          <Ruler />
           Distance
         </button>
         <button

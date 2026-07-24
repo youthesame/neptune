@@ -638,13 +638,21 @@ p {
   color: var(--accent-2);
   margin-right: auto;
 }
-.selection-rectangle {
+.selection-lasso {
   position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   z-index: 6;
   pointer-events: none;
-  border: 1px solid var(--accent-2);
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  box-shadow: 0 0 0 1px #0005;
+  overflow: visible;
+}
+.selection-lasso polygon {
+  fill: color-mix(in srgb, var(--accent) 18%, transparent);
+  stroke: var(--accent-2);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 1px #0008);
 }
 .warning-list {
   color: var(--warn);

@@ -28,6 +28,32 @@ async function openWater(page: Page) {
   ).toBeVisible();
 }
 
+const numericAttribute = async (
+  locator: ReturnType<Page["locator"]>,
+  name: string,
+) =>
+  (await locator.getAttribute(name))!.split(",").map((value) => Number(value));
+
+const jsonAttribute = async <T>(
+  locator: ReturnType<Page["locator"]>,
+  name: string,
+): Promise<T> => JSON.parse((await locator.getAttribute(name))!);
+
+async function dragWithModifier(
+  page: Page,
+  key: "Shift" | "Meta" | "Alt" | "Control",
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+) {
+  await page.keyboard.down(key);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up(key);
+  await page.waitForTimeout(50);
+}
+
 async function selectionPixels(page: Page) {
   return page
     .locator(".viewer canvas")
@@ -300,123 +326,238 @@ test("renders colored axes and visible selection rims in every style and theme",
   }
 });
 
-test("makes a grabbed peripheral atom follow horizontal and vertical drags", async ({
-  page,
-}) => {
-  for (const projection of ["perspective", "orthographic"] as const) {
-    for (const direction of ["horizontal", "vertical"] as const) {
-      await openWater(page);
-      if (projection === "orthographic")
-        await page.getByRole("button", { name: /perspective/ }).click();
-      await page.getByRole("button", { name: "Structure information" }).click();
-      const rows = page.locator(".atom-info-table tbody tr");
-      const rowCount = await rows.count();
-      let bestIndex = 0;
-      let bestOffset = -1;
-      for (let index = 0; index < rowCount; index += 1) {
-        await rows.nth(index).click();
-        await page.waitForTimeout(20);
-        const pixels = await selectionPixels(page);
-        const offset = Math.abs(
-          direction === "horizontal"
-            ? pixels.x - pixels.width / 2
-            : pixels.y - pixels.height / 2,
-        );
-        if (offset > bestOffset) {
-          bestOffset = offset;
-          bestIndex = index;
-        }
-        await rows.nth(index).click();
-      }
-      await rows.nth(bestIndex).click();
-      await page
-        .getByRole("button", { name: "Close structure information" })
-        .click();
-      const canvas = page.locator(".viewer canvas");
-      const box = (await canvas.boundingBox())!;
-      const before = await selectionPixels(page);
-      expect(before.count).toBeGreaterThan(10);
-      const startX = box.x + (before.x / before.width) * box.width;
-      const startY = box.y + (before.y / before.height) * box.height;
-      await page.mouse.move(startX, startY);
-      await page.mouse.down();
-      await page.mouse.move(
-        startX + (direction === "horizontal" ? 40 : 0),
-        startY + (direction === "vertical" ? 40 : 0),
-        { steps: 8 },
-      );
-      await page.mouse.up();
-      await page.waitForTimeout(50);
-      const after = await selectionPixels(page);
-      expect(
-        direction === "horizontal" ? after.x - before.x : after.y - before.y,
-        `${projection} ${direction} object-grab movement`,
-      ).toBeGreaterThan(3);
-    }
-  }
-});
-
-test("distinguishes clicks, rotation, pan, zoom, and rectangle selection", async ({
+test("routes Mercury-style gestures while fixed references stay fixed", async ({
   page,
 }) => {
   await openSodiumChloride(page);
-  const viewer = page.getByRole("application", {
-    name: /Interactive 3D view/,
-  });
-  const sceneRevision = await viewer.getAttribute("data-scene-revision");
-  await page.getByRole("button", { name: "Structure information" }).click();
-  await page.locator(".atom-info-table tbody tr").last().click();
-  await page
-    .getByRole("button", { name: "Close structure information" })
-    .click();
-  await expect(viewer).toHaveAttribute("data-selected-count", "1");
-  await expect(viewer).toHaveAttribute("data-scene-revision", sceneRevision!);
-
+  const viewer = page.getByRole("application", { name: /Interactive 3D view/ });
   const canvas = viewer.locator("canvas");
   const box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.5, {
-    steps: 6,
-  });
-  await page.mouse.up();
-  await expect(viewer).toHaveAttribute("data-selected-count", "1");
-  await expect(viewer).toHaveAttribute("data-scene-revision", sceneRevision!);
+  const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const endPoint = { x: center.x + 90, y: center.y + 55 };
 
-  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
-  await page.mouse.down({ button: "right" });
-  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.55, {
-    steps: 4,
+  const initialQuaternion = await viewer.getAttribute(
+    "data-structure-quaternion",
+  );
+  const initialCamera = await viewer.getAttribute("data-camera-position");
+  await page.mouse.move(center.x, center.y);
+  await page.mouse.down();
+  await page.mouse.move(endPoint.x, endPoint.y, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(50);
+  await expect(viewer).toHaveAttribute(
+    "data-structure-quaternion",
+    initialQuaternion!,
+  );
+  await expect(viewer).toHaveAttribute("data-camera-position", initialCamera!);
+
+  const referenceBefore = await viewer.getAttribute(
+    "data-reference-projection",
+  );
+  const structureBefore = await viewer.getAttribute(
+    "data-structure-projection",
+  );
+  await dragWithModifier(page, "Shift", center, endPoint);
+  await expect(viewer).not.toHaveAttribute(
+    "data-structure-quaternion",
+    initialQuaternion!,
+  );
+  await expect(viewer).toHaveAttribute(
+    "data-reference-projection",
+    referenceBefore!,
+  );
+  await expect(viewer).not.toHaveAttribute(
+    "data-structure-projection",
+    structureBefore!,
+  );
+
+  const cameraBeforePan = await numericAttribute(
+    viewer,
+    "data-camera-position",
+  );
+  const targetBeforePan = await numericAttribute(viewer, "data-camera-target");
+  await dragWithModifier(page, "Meta", center, {
+    x: center.x + 65,
+    y: center.y - 35,
   });
-  await page.mouse.up({ button: "right" });
-  await page.mouse.wheel(0, 120);
+  const cameraAfterPan = await numericAttribute(viewer, "data-camera-position");
+  const targetAfterPan = await numericAttribute(viewer, "data-camera-target");
+  for (let index = 0; index < 3; index += 1)
+    expect(cameraAfterPan[index] - cameraBeforePan[index]).toBeCloseTo(
+      targetAfterPan[index] - targetBeforePan[index],
+      5,
+    );
+
+  const perspectiveDistanceBefore = Math.hypot(
+    ...cameraAfterPan.map((value, index) => value - targetAfterPan[index]),
+  );
+  await dragWithModifier(page, "Control", center, {
+    x: center.x,
+    y: center.y + 60,
+  });
+  const cameraAfterZoom = await numericAttribute(
+    viewer,
+    "data-camera-position",
+  );
+  const targetAfterZoom = await numericAttribute(viewer, "data-camera-target");
+  const perspectiveDistanceAfter = Math.hypot(
+    ...cameraAfterZoom.map((value, index) => value - targetAfterZoom[index]),
+  );
+  expect(perspectiveDistanceAfter).toBeGreaterThan(perspectiveDistanceBefore);
+
   await page.getByRole("button", { name: /perspective/ }).click();
-  await page.getByRole("button", { name: /orthographic/ }).click();
-  await expect(viewer).toHaveAttribute("data-selected-count", "1");
-
-  await page.keyboard.down("Shift");
-  await page.mouse.move(box.x + 2, box.y + 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width - 2, box.y + box.height - 2, {
-    steps: 8,
+  const orthoBefore = Number(
+    await viewer.getAttribute("data-orthographic-zoom"),
+  );
+  await dragWithModifier(page, "Control", center, {
+    x: center.x,
+    y: center.y - 55,
   });
-  await expect(page.locator(".selection-rectangle")).toBeVisible();
-  await page.mouse.up();
-  await page.keyboard.up("Shift");
-  await expect(page.locator(".selection-rectangle")).toHaveCount(0);
-  const afterBox = Number(await viewer.getAttribute("data-selected-count"));
-  expect(afterBox).toBeGreaterThan(1);
+  const orthoAfter = Number(
+    await viewer.getAttribute("data-orthographic-zoom"),
+  );
+  expect(orthoAfter).toBeGreaterThan(orthoBefore);
 
+  const quaternionBeforeNoop = await viewer.getAttribute(
+    "data-structure-quaternion",
+  );
   await page.keyboard.down("Shift");
-  await page.mouse.move(box.x + 2, box.y + 2);
+  await page.keyboard.down("Alt");
+  await page.mouse.move(center.x, center.y);
   await page.mouse.down();
-  await page.mouse.move(box.x + 5, box.y + 5);
+  await page.mouse.move(endPoint.x, endPoint.y, { steps: 5 });
   await page.mouse.up();
+  await page.keyboard.up("Alt");
   await page.keyboard.up("Shift");
-  await expect(viewer).toHaveAttribute("data-selected-count", String(afterBox));
+  await expect(viewer).toHaveAttribute(
+    "data-structure-quaternion",
+    quaternionBeforeNoop!,
+  );
+  await expect(viewer).toHaveAttribute("data-axes-depth-test", "true");
+  await expect(viewer).toHaveAttribute("data-labels-depth-test", "true");
+});
 
-  await page.mouse.click(box.x + 2, box.y + 2);
+test("uses a freeform lasso with toggle semantics and cancels safely", async ({
+  page,
+}) => {
+  await openSodiumChloride(page);
+  const viewer = page.getByRole("application", { name: /Interactive 3D view/ });
+  const canvas = viewer.locator("canvas");
+  const box = (await canvas.boundingBox())!;
+  const points = [
+    [box.x + 8, box.y + 8],
+    [box.x + box.width - 8, box.y + 20],
+    [box.x + box.width * 0.72, box.y + box.height * 0.52],
+    [box.x + box.width - 15, box.y + box.height - 10],
+    [box.x + 10, box.y + box.height - 8],
+  ];
+  await page.keyboard.down("Alt");
+  await page.mouse.move(points[0][0], points[0][1]);
+  await page.mouse.down();
+  for (const [x, y] of points.slice(1))
+    await page.mouse.move(x, y, { steps: 4 });
+  const polygon = page.locator(".selection-lasso polygon");
+  await expect(polygon).toBeVisible();
+  const drawnPoints = (await polygon.getAttribute("points"))!.split(" ");
+  expect(drawnPoints.length).toBeGreaterThan(8);
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
+  await expect(page.locator(".selection-lasso")).toHaveCount(0);
+  const selected = Number(await viewer.getAttribute("data-selected-count"));
+  expect(selected).toBeGreaterThan(1);
+
+  await page.keyboard.down("Alt");
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.up("Alt");
+  await expect(viewer).toHaveAttribute("data-selected-count", String(selected));
+
+  await page.keyboard.down("Alt");
+  await page.mouse.move(box.x + 20, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 80, box.y + 50, { steps: 4 });
+  await expect(page.locator(".selection-lasso")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.keyboard.up("Alt");
+  await expect(page.locator(".selection-lasso")).toHaveCount(0);
+  await expect(viewer).toHaveAttribute("data-selected-count", String(selected));
+
+  await page.keyboard.down("Alt");
+  await page.mouse.move(points[0][0], points[0][1]);
+  await page.mouse.down();
+  for (const [x, y] of points.slice(1))
+    await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up("Alt");
   await expect(viewer).toHaveAttribute("data-selected-count", "0");
+});
+
+test("plain clicks measure in order and reset recovers rotated zoomed bounds", async ({
+  page,
+}) => {
+  await openWater(page);
+  const viewer = page.getByRole("application", { name: /Interactive 3D view/ });
+  const canvas = viewer.locator("canvas");
+  const box = (await canvas.boundingBox())!;
+  const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await dragWithModifier(page, "Shift", center, {
+    x: center.x + 80,
+    y: center.y + 35,
+  });
+  await dragWithModifier(page, "Meta", center, {
+    x: center.x + 120,
+    y: center.y - 70,
+  });
+  await dragWithModifier(page, "Control", center, {
+    x: center.x,
+    y: center.y - 100,
+  });
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(viewer).toHaveAttribute(
+    "data-structure-quaternion",
+    "0.000000,0.000000,0.000000,1.000000",
+  );
+  const bounds = await jsonAttribute<number[][]>(
+    viewer,
+    "data-fit-bounds-projection",
+  );
+  expect(bounds.length).toBe(8);
+  for (const [x, y, z] of bounds) {
+    expect(Math.abs(x)).toBeLessThanOrEqual(1.001);
+    expect(Math.abs(y)).toBeLessThanOrEqual(1.001);
+    expect(z).toBeGreaterThanOrEqual(-1.001);
+    expect(z).toBeLessThanOrEqual(1.001);
+  }
+
+  await dragWithModifier(page, "Shift", center, {
+    x: center.x - 70,
+    y: center.y + 45,
+  });
+  await page.getByRole("tab", { name: "Analyze" }).click();
+  await page.getByRole("button", { name: "Distance" }).click();
+  const projected = await jsonAttribute<number[][]>(
+    viewer,
+    "data-structure-projection",
+  );
+  const first = projected[0];
+  const second = projected
+    .slice(1)
+    .sort(
+      (a, b) =>
+        (b[0] - first[0]) ** 2 +
+        (b[1] - first[1]) ** 2 -
+        ((a[0] - first[0]) ** 2 + (a[1] - first[1]) ** 2),
+    )[0];
+  const clickProjected = async (point: number[]) =>
+    page.mouse.click(
+      box.x + ((point[0] + 1) * box.width) / 2,
+      box.y + ((1 - point[1]) * box.height) / 2,
+    );
+  await clickProjected(first);
+  await clickProjected(second);
+  await expect(
+    page.locator(".result").filter({ hasText: "distance" }),
+  ).toBeVisible();
+  await expect(viewer).toHaveAttribute("data-interaction-mode", "select");
 });
 
 test("filters disorder without mutating source data", async ({ page }) => {

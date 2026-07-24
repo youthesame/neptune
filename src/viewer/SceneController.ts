@@ -3,7 +3,6 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { effectiveAtomColor } from "../core/colors";
 import {
   axisRadius,
-  CLICK_DISTANCE_SQUARED,
   crystallographicAxisSegments,
   effectiveAtomRadius,
   effectiveAtomStyle,
@@ -28,29 +27,34 @@ import type {
   DisplayStructure,
 } from "../core/model";
 import type { Measurement, Tool } from "../app/store";
+import {
+  exponentialZoomFactor,
+  isUsableLasso,
+  pointInPolygon,
+  routeLeftDrag,
+  type CanvasPoint,
+  type LeftDragAction,
+} from "./interactions";
 
-interface RectangleBounds {
-  readonly left: number;
-  readonly top: number;
-  readonly right: number;
-  readonly bottom: number;
-}
 interface PointerGesture {
   pointerId: number;
-  button: number;
   startX: number;
   startY: number;
+  previousX: number;
+  previousY: number;
   maxDistanceSquared: number;
-  boxCandidate: boolean;
-  boxActive: boolean;
-  canceled: boolean;
+  action: LeftDragAction;
+  lasso: CanvasPoint[];
 }
 interface Options {
   onPick: (id: number | undefined, modified: boolean) => void;
   onHover: (id: number | undefined) => void;
-  onBoxSelect: (ids: readonly number[]) => void;
-  onRectangle: (bounds: RectangleBounds | undefined) => void;
+  onLassoSelect: (ids: readonly number[]) => void;
+  onLasso: (points: readonly CanvasPoint[] | undefined) => void;
 }
+
+const DEFAULT_FORWARD = new THREE.Vector3(-8, -8, -12).normalize();
+const DEFAULT_UP = new THREE.Vector3(0, 1, 0);
 
 const isHydrogen = (atom: Pick<DisplayAtom, "element">) =>
   atom.element === "H" || atom.element === "D";
@@ -71,26 +75,26 @@ export class SceneController {
   private controls: OrbitControls;
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
+  private rotatablePivot = new THREE.Group();
+  private rotatableContent = new THREE.Group();
+  private referenceGroup = new THREE.Group();
   private structureGroup = new THREE.Group();
   private bondGroup = new THREE.Group();
   private overlayGroup = new THREE.Group();
   private selectionGroup = new THREE.Group();
+  private cellGroup = new THREE.Group();
+  private axesGroup = new THREE.Group();
+  private referenceOverlayGroup = new THREE.Group();
   private atomPickMaps = new Map<THREE.InstancedMesh, number[]>();
   private atomBatches: { mesh: THREE.InstancedMesh; atoms: DisplayAtom[] }[] =
     [];
   private display?: DisplayStructure;
   private visibleAtoms: readonly DisplayAtom[] = [];
-  private fitPoints: THREE.Vector3[] = [];
-  private interactionMode: Tool = "select";
+  private rotatableFitPoints: THREE.Vector3[] = [];
+  private referenceFitPoints: THREE.Vector3[] = [];
+  private referenceProbePoints: THREE.Vector3[] = [];
   private gesture?: PointerGesture;
-  private grabVector?: THREE.Vector3;
-  private grabPoint?: THREE.Vector3;
-  private grabStart?: {
-    pointerX: number;
-    pointerY: number;
-    x: number;
-    y: number;
-  };
+  private trackballPrevious?: THREE.Vector3;
   private resizeObserver: ResizeObserver;
   private frame = 0;
   private sceneRevision = 0;
@@ -99,6 +103,7 @@ export class SceneController {
   private atomStyleOverrides: AtomStyleOverrides = {};
   private showHydrogen = true;
   private structureRadius = 5;
+  private fitPadding = 0.6;
   private key = new THREE.DirectionalLight(0xffffff, 1.7);
   private fill = new THREE.DirectionalLight(0xc9ddff, 0.5);
   private rim = new THREE.DirectionalLight(0xffe3d0, 0.6);
@@ -117,11 +122,21 @@ export class SceneController {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.setClearColor(0x071014, 1);
     container.appendChild(this.renderer.domElement);
-    this.scene.add(
+    this.rotatableContent.add(
       this.structureGroup,
       this.bondGroup,
       this.overlayGroup,
       this.selectionGroup,
+    );
+    this.rotatablePivot.add(this.rotatableContent);
+    this.referenceGroup.add(
+      this.cellGroup,
+      this.axesGroup,
+      this.referenceOverlayGroup,
+    );
+    this.scene.add(
+      this.rotatablePivot,
+      this.referenceGroup,
       this.key,
       this.key.target,
       this.fill,
@@ -136,6 +151,7 @@ export class SceneController {
     this.controls.enableDamping = false;
     this.controls.rotateSpeed = -1;
     this.controls.mouseButtons.LEFT = null;
+    this.controls.touches.ONE = null;
     this.controls.enablePan = true;
     this.controls.enableZoom = true;
     this.controls.addEventListener("change", () => this.render());
@@ -147,53 +163,43 @@ export class SceneController {
     canvas.addEventListener("pointerup", this.pointerUp, true);
     canvas.addEventListener("pointercancel", this.pointerCancel, true);
     canvas.addEventListener("lostpointercapture", this.pointerCancel, true);
-    window.addEventListener("keydown", this.escapeGesture);
+    window.addEventListener("keydown", this.escapeGesture, true);
     this.resize();
   }
 
   setInteractionMode(mode: Tool) {
-    this.interactionMode = mode;
-    if (mode !== "select") this.clearGesture();
+    this.container.dataset.interactionMode = mode;
   }
 
   private pointerDown = (event: PointerEvent) => {
-    if (this.gesture || !event.isPrimary) return;
-    const boxCandidate =
-      this.interactionMode === "select" &&
-      event.pointerType !== "touch" &&
-      event.button === 0 &&
-      event.shiftKey;
-    if (event.button === 0 && event.pointerType !== "touch") {
-      this.grabVector = this.trackballVector(event);
-      const instanceId = this.raycast(event);
-      const atom = this.visibleAtoms.find(
-        (candidate) => candidate.instanceId === instanceId,
-      );
-      if (atom) {
-        this.grabPoint = new THREE.Vector3().fromArray(atom.cartesian);
-        const projected = this.projectPoint(this.grabPoint);
-        this.grabStart = {
-          pointerX: event.clientX,
-          pointerY: event.clientY,
-          x: projected.x,
-          y: projected.y,
-        };
-      }
-    }
+    if (
+      this.gesture ||
+      !event.isPrimary ||
+      event.pointerType === "touch" ||
+      event.button !== 0
+    )
+      return;
+    const action = routeLeftDrag({
+      shift: event.shiftKey,
+      meta: event.metaKey,
+      alt: event.altKey,
+      ctrl: event.ctrlKey,
+    });
+    const point = this.canvasPoint(event);
     this.gesture = {
       pointerId: event.pointerId,
-      button: event.button,
       startX: event.clientX,
       startY: event.clientY,
+      previousX: event.clientX,
+      previousY: event.clientY,
       maxDistanceSquared: 0,
-      boxCandidate,
-      boxActive: false,
-      canceled: false,
+      action,
+      lasso: action === "lasso" ? [point] : [],
     };
-    if (boxCandidate || (event.pointerType !== "touch" && event.button === 0)) {
-      event.stopImmediatePropagation();
-      this.renderer.domElement.setPointerCapture(event.pointerId);
-    }
+    this.trackballPrevious =
+      action === "rotate" ? this.trackballVector(event) : undefined;
+    event.stopImmediatePropagation();
+    this.renderer.domElement.setPointerCapture(event.pointerId);
   };
 
   private pointerMove = (event: PointerEvent) => {
@@ -202,97 +208,88 @@ export class SceneController {
       if (!this.gesture) this.options.onHover(this.raycast(event));
       return;
     }
-    const dx = event.clientX - gesture.startX;
-    const dy = event.clientY - gesture.startY;
+    event.stopImmediatePropagation();
+    const totalX = event.clientX - gesture.startX;
+    const totalY = event.clientY - gesture.startY;
     gesture.maxDistanceSquared = Math.max(
       gesture.maxDistanceSquared,
-      dx * dx + dy * dy,
+      totalX * totalX + totalY * totalY,
     );
-    if (gesture.boxCandidate) {
-      event.stopImmediatePropagation();
-      if (gesture.maxDistanceSquared > CLICK_DISTANCE_SQUARED)
-        gesture.boxActive = true;
-      if (gesture.boxActive)
-        this.options.onRectangle(this.rectangleFor(gesture, event));
-    } else if (event.pointerType !== "touch" && gesture.button === 0) {
-      event.stopImmediatePropagation();
-      this.objectGrabRotate(event);
+    const dx = event.clientX - gesture.previousX;
+    const dy = event.clientY - gesture.previousY;
+    gesture.previousX = event.clientX;
+    gesture.previousY = event.clientY;
+    if (gesture.action === "rotate") this.rotateStructure(event);
+    else if (gesture.action === "pan") this.panCamera(dx, dy);
+    else if (gesture.action === "zoom") this.zoomCamera(dy);
+    else if (gesture.action === "lasso") {
+      const point = this.canvasPoint(event);
+      const previous = gesture.lasso.at(-1)!;
+      if ((point.x - previous.x) ** 2 + (point.y - previous.y) ** 2 >= 4)
+        gesture.lasso.push(point);
+      this.options.onLasso([...gesture.lasso]);
     }
   };
 
   private pointerUp = (event: PointerEvent) => {
     const gesture = this.gesture;
     if (!gesture || event.pointerId !== gesture.pointerId) return;
-    if (
-      gesture.boxCandidate ||
-      (event.pointerType !== "touch" && gesture.button === 0)
-    )
-      event.stopImmediatePropagation();
-    const completedBox = gesture.boxActive && !gesture.canceled;
-    if (completedBox) {
-      const bounds = this.rectangleFor(gesture, event);
-      this.options.onBoxSelect(this.atomsInRectangle(bounds));
+    event.stopImmediatePropagation();
+    if (gesture.action === "lasso") {
+      const points = gesture.lasso;
+      if (isUsableLasso(points))
+        this.options.onLassoSelect(this.atomsInLasso(points));
     } else if (
-      !gesture.canceled &&
-      gesture.button === 0 &&
+      gesture.action === "plain" &&
       isClickDistance(gesture.maxDistanceSquared)
     ) {
-      this.options.onPick(
-        this.raycast(event),
-        event.shiftKey || event.ctrlKey || event.metaKey || event.altKey,
-      );
+      this.options.onPick(this.raycast(event), false);
     }
     this.clearGesture();
   };
 
   private pointerCancel = (event: PointerEvent) => {
-    if (this.gesture?.pointerId === event.pointerId) {
-      this.gesture.canceled = true;
+    if (this.gesture?.pointerId === event.pointerId) this.clearGesture();
+  };
+  private escapeGesture = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && this.gesture) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       this.clearGesture();
     }
   };
-  private escapeGesture = (event: KeyboardEvent) => {
-    if (event.key === "Escape") this.clearGesture();
-  };
   private clearGesture() {
+    const pointerId = this.gesture?.pointerId;
     this.gesture = undefined;
-    this.grabVector = undefined;
-    this.grabPoint = undefined;
-    this.grabStart = undefined;
-    this.options.onRectangle(undefined);
+    this.trackballPrevious = undefined;
+    this.options.onLasso(undefined);
+    if (
+      pointerId !== undefined &&
+      this.renderer.domElement.hasPointerCapture(pointerId)
+    )
+      this.renderer.domElement.releasePointerCapture(pointerId);
   }
-  private rectangleFor(
-    gesture: PointerGesture,
-    event: PointerEvent,
-  ): RectangleBounds {
-    const rect = this.container.getBoundingClientRect();
-    return {
-      left: Math.min(gesture.startX, event.clientX) - rect.left,
-      top: Math.min(gesture.startY, event.clientY) - rect.top,
-      right: Math.max(gesture.startX, event.clientX) - rect.left,
-      bottom: Math.max(gesture.startY, event.clientY) - rect.top,
-    };
+  private canvasPoint(event: PointerEvent): CanvasPoint {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
-  private atomsInRectangle(bounds: RectangleBounds): number[] {
-    const width = this.container.clientWidth;
-    const height = this.container.clientHeight;
+  private worldAtomPoint(atom: DisplayAtom): THREE.Vector3 {
+    this.rotatableContent.updateWorldMatrix(true, false);
+    return this.rotatableContent.localToWorld(
+      new THREE.Vector3().fromArray(atom.cartesian),
+    );
+  }
+  private atomsInLasso(points: readonly CanvasPoint[]): number[] {
     const result: number[] = [];
     this.camera.updateMatrixWorld();
     for (const atom of this.visibleAtoms) {
-      const p = new THREE.Vector3()
-        .fromArray(atom.cartesian)
-        .project(this.camera);
-      const x = ((p.x + 1) * width) / 2;
-      const y = ((1 - p.y) * height) / 2;
-      if (
-        p.z >= -1 &&
-        p.z <= 1 &&
-        x >= bounds.left &&
-        x <= bounds.right &&
-        y >= bounds.top &&
-        y <= bounds.bottom
-      )
-        result.push(atom.instanceId);
+      const projected = this.worldAtomPoint(atom).project(this.camera);
+      if (projected.z < -1 || projected.z > 1) continue;
+      const point = {
+        x: ((projected.x + 1) * this.container.clientWidth) / 2,
+        y: ((1 - projected.y) * this.container.clientHeight) / 2,
+      };
+      if (pointInPolygon(point, points)) result.push(atom.instanceId);
     }
     return result;
   }
@@ -328,10 +325,10 @@ export class SceneController {
     return vector;
   }
 
-  private objectGrabRotate(event: PointerEvent) {
-    const previous = this.grabVector;
+  private rotateStructure(event: PointerEvent) {
+    const previous = this.trackballPrevious;
     const current = this.trackballVector(event);
-    this.grabVector = current;
+    this.trackballPrevious = current;
     if (!previous || previous.distanceToSquared(current) < 1e-12) return;
     const cameraRotation = this.camera.quaternion.clone();
     const localRotation = new THREE.Quaternion().setFromUnitVectors(
@@ -341,51 +338,29 @@ export class SceneController {
     const worldRotation = cameraRotation
       .clone()
       .multiply(localRotation)
-      .multiply(cameraRotation.invert())
-      .invert();
-    const offset = this.camera.position.clone().sub(this.controls.target);
-    offset.applyQuaternion(worldRotation);
-    this.camera.up.applyQuaternion(worldRotation).normalize();
-    this.camera.position.copy(this.controls.target).add(offset);
-    this.camera.lookAt(this.controls.target);
-    this.controls.update();
-    this.anchorGrabPoint(event);
+      .multiply(cameraRotation.invert());
+    this.rotatablePivot.quaternion.premultiply(worldRotation).normalize();
     this.render();
   }
 
-  private projectPoint(point: THREE.Vector3) {
-    this.camera.updateMatrixWorld();
-    const projected = point.clone().project(this.camera);
-    return {
-      x: ((projected.x + 1) * this.container.clientWidth) / 2,
-      y: ((1 - projected.y) * this.container.clientHeight) / 2,
-    };
+  private unitsPerPixel(): number {
+    const height = Math.max(1, this.container.clientHeight);
+    if (this.camera instanceof THREE.PerspectiveCamera) {
+      const distance = this.camera.position.distanceTo(this.controls.target);
+      return (
+        (2 *
+          distance *
+          Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)) /
+        height
+      );
+    }
+    const camera = this.camera as THREE.OrthographicCamera;
+    return (camera.top - camera.bottom) / (camera.zoom * height);
   }
 
-  private anchorGrabPoint(event: PointerEvent) {
-    const point = this.grabPoint;
-    const start = this.grabStart;
-    if (!point || !start) return;
-    const desiredX = start.x + event.clientX - start.pointerX;
-    const desiredY = start.y + event.clientY - start.pointerY;
-    const projected = this.projectPoint(point);
-    const errorX = desiredX - projected.x;
-    const errorY = desiredY - projected.y;
-    const height = Math.max(1, this.container.clientHeight);
-    let unitsPerPixel: number;
-    if (this.camera instanceof THREE.PerspectiveCamera) {
-      const cameraPoint = point
-        .clone()
-        .applyMatrix4(this.camera.matrixWorldInverse);
-      unitsPerPixel =
-        (2 *
-          Math.max(0.01, -cameraPoint.z) *
-          Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)) /
-        height;
-    } else {
-      const camera = this.camera as THREE.OrthographicCamera;
-      unitsPerPixel = (camera.top - camera.bottom) / (camera.zoom * height);
-    }
+  private panCamera(dx: number, dy: number) {
+    if (!dx && !dy) return;
+    const units = this.unitsPerPixel();
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
       this.camera.quaternion,
     );
@@ -393,12 +368,37 @@ export class SceneController {
       this.camera.quaternion,
     );
     const translation = right
-      .multiplyScalar(-errorX * unitsPerPixel)
-      .addScaledVector(up, errorY * unitsPerPixel);
+      .multiplyScalar(-dx * units)
+      .addScaledVector(up, dy * units);
     this.camera.position.add(translation);
     this.controls.target.add(translation);
-    this.camera.lookAt(this.controls.target);
     this.controls.update();
+    this.render();
+  }
+
+  private zoomCamera(deltaY: number) {
+    if (!deltaY) return;
+    const factor = exponentialZoomFactor(deltaY);
+    if (this.camera instanceof THREE.PerspectiveCamera) {
+      const offset = this.camera.position.clone().sub(this.controls.target);
+      const nextDistance = THREE.MathUtils.clamp(
+        offset.length() * factor,
+        0.05,
+        5000,
+      );
+      this.camera.position
+        .copy(this.controls.target)
+        .add(offset.setLength(nextDistance));
+    } else {
+      this.orthographic.zoom = THREE.MathUtils.clamp(
+        this.orthographic.zoom / factor,
+        0.01,
+        100,
+      );
+      this.orthographic.updateProjectionMatrix();
+    }
+    this.controls.update();
+    this.render();
   }
 
   setProjection(type: "perspective" | "orthographic") {
@@ -431,25 +431,43 @@ export class SceneController {
   ) {
     this.clearGesture();
     this.container.dataset.sceneRevision = String(++this.sceneRevision);
-    this.disposeGroup(this.structureGroup);
-    this.disposeGroup(this.bondGroup);
-    this.disposeGroup(this.overlayGroup);
-    this.disposeGroup(this.selectionGroup);
+    this.container.dataset.axesDepthTest = "false";
+    this.container.dataset.labelsDepthTest = "false";
+    for (const group of [
+      this.structureGroup,
+      this.bondGroup,
+      this.overlayGroup,
+      this.selectionGroup,
+      this.cellGroup,
+      this.axesGroup,
+      this.referenceOverlayGroup,
+    ])
+      this.disposeGroup(group);
     this.structureGroup = new THREE.Group();
     this.bondGroup = new THREE.Group();
     this.overlayGroup = new THREE.Group();
     this.selectionGroup = new THREE.Group();
-    this.scene.add(
+    this.cellGroup = new THREE.Group();
+    this.axesGroup = new THREE.Group();
+    this.referenceOverlayGroup = new THREE.Group();
+    this.rotatableContent.add(
       this.structureGroup,
       this.bondGroup,
       this.overlayGroup,
       this.selectionGroup,
     );
+    this.referenceGroup.add(
+      this.cellGroup,
+      this.axesGroup,
+      this.referenceOverlayGroup,
+    );
     this.atomPickMaps.clear();
     this.atomBatches = [];
     this.display = display;
     this.visibleAtoms = [];
-    this.fitPoints = [];
+    this.rotatableFitPoints = [];
+    this.referenceFitPoints = [];
+    this.referenceProbePoints = [];
     this.theme = theme;
     this.preset = preset;
     this.atomStyleOverrides = atomStyleOverrides;
@@ -462,7 +480,15 @@ export class SceneController {
     this.visibleAtoms = display.atoms.filter(
       (atom) => showHydrogen || !isHydrogen(atom),
     );
-    this.fitPoints = this.visibleAtoms.map((atom) =>
+    const centroid = this.visibleAtoms
+      .reduce(
+        (sum, atom) => sum.add(new THREE.Vector3().fromArray(atom.cartesian)),
+        new THREE.Vector3(),
+      )
+      .multiplyScalar(1 / Math.max(1, this.visibleAtoms.length));
+    this.rotatablePivot.position.copy(centroid);
+    this.rotatableContent.position.copy(centroid).multiplyScalar(-1);
+    this.rotatableFitPoints = this.visibleAtoms.map((atom) =>
       new THREE.Vector3().fromArray(atom.cartesian),
     );
     if (showAxes && structure?.cell) {
@@ -475,10 +501,13 @@ export class SceneController {
         ),
       );
       const labelOffset = Math.max(0.18, radius * 3);
-      this.fitPoints.push(new THREE.Vector3());
+      this.referenceFitPoints.push(new THREE.Vector3());
+      this.referenceProbePoints = axisSegments.map(([, endpoint]) =>
+        new THREE.Vector3().fromArray(endpoint),
+      );
       for (const [, endpoint] of axisSegments) {
         const vector = new THREE.Vector3().fromArray(endpoint);
-        this.fitPoints.push(
+        this.referenceFitPoints.push(
           vector
             .clone()
             .addScaledVector(vector.clone().normalize(), labelOffset),
@@ -492,6 +521,15 @@ export class SceneController {
     this.structureRadius = box.isEmpty()
       ? 5
       : Math.max(1, box.getBoundingSphere(new THREE.Sphere()).radius);
+    this.fitPadding = Math.max(
+      0.6,
+      ...this.visibleAtoms.map((atom) =>
+        effectiveAtomRadius(
+          atom,
+          effectiveAtomStyle(atom.stableId, preset, atomStyleOverrides),
+        ),
+      ),
+    );
 
     const groups = new Map<string, DisplayAtom[]>();
     for (const atom of this.visibleAtoms)
@@ -602,6 +640,15 @@ export class SceneController {
   ) {
     this.preset = preset;
     this.atomStyleOverrides = atomStyleOverrides;
+    this.fitPadding = Math.max(
+      0.6,
+      ...this.visibleAtoms.map((atom) =>
+        effectiveAtomRadius(
+          atom,
+          effectiveAtomStyle(atom.stableId, preset, atomStyleOverrides),
+        ),
+      ),
+    );
     const dummy = new THREE.Object3D();
     for (const { mesh, atoms } of this.atomBatches) {
       atoms.forEach((atom, index) => {
@@ -625,7 +672,7 @@ export class SceneController {
   private rebuildBonds() {
     this.disposeGroup(this.bondGroup);
     this.bondGroup = new THREE.Group();
-    this.scene.add(this.bondGroup);
+    this.rotatableContent.add(this.bondGroup);
     const display = this.display;
     if (!display) return;
     const offsetPoint = (
@@ -697,7 +744,7 @@ export class SceneController {
   updateSelection(selected: readonly string[], render = true) {
     this.disposeGroup(this.selectionGroup);
     this.selectionGroup = new THREE.Group();
-    this.scene.add(this.selectionGroup);
+    this.rotatableContent.add(this.selectionGroup);
     const selectedIds = new Set(selected);
     const selectedAtoms = this.visibleAtoms.filter((atom) =>
       selectedIds.has(atom.stableId),
@@ -778,7 +825,8 @@ export class SceneController {
       [5, 7],
       [6, 7],
     ];
-    this.structureGroup.add(
+    this.referenceFitPoints.push(...corners.map((corner) => corner.clone()));
+    this.cellGroup.add(
       this.makeLineSegments(
         edges.map(([a, b]) => [corners[a].toArray(), corners[b].toArray()]),
         this.theme === "dark" ? 0x52636b : 0x66757b,
@@ -794,21 +842,21 @@ export class SceneController {
     );
     const radius = axisRadius(vectors.map((vector) => vector.length()));
     const mesh = this.makeInstancedCylinders(segments, radius, 0xffffff, true);
-    mesh.material.depthTest = false;
-    mesh.material.depthWrite = false;
-    mesh.renderOrder = 10;
+    this.container.dataset.axesDepthTest = String(
+      mesh.material.depthTest && mesh.material.depthWrite,
+    );
     [0xef6767, 0x78ce78, 0x6b9dea].forEach((color, index) =>
       mesh.setColorAt(index, new THREE.Color(color)),
     );
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.userData.crystallographicAxes = true;
-    this.structureGroup.add(mesh);
+    this.axesGroup.add(mesh);
     const offset = Math.max(0.18, radius * 3);
     vectors.forEach((vector, index) => {
       const position = vector
         .clone()
         .addScaledVector(vector.clone().normalize(), offset);
-      this.overlayGroup.add(
+      this.referenceOverlayGroup.add(
         this.makeLabel(["a", "b", "c"][index], position.toArray(), true),
       );
     });
@@ -890,17 +938,16 @@ export class SceneController {
     context.fillText(text, canvas.width / 2, 32);
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
-    const sprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: texture,
-        depthTest: false,
-        depthWrite: false,
-      }),
-    );
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      depthTest: true,
+      depthWrite: false,
+    });
+    this.container.dataset.labelsDepthTest = String(material.depthTest);
+    const sprite = new THREE.Sprite(material);
     sprite.position.fromArray(position);
     if (!compact) sprite.position.y += 0.55;
     sprite.scale.set(compact ? 0.6 : 1.6, 0.4, 1);
-    sprite.renderOrder = 20;
     return sprite;
   }
   private makeLine(a: readonly number[], b: readonly number[], color: number) {
@@ -928,13 +975,24 @@ export class SceneController {
     return line;
   }
 
+  private worldFitBounds(): THREE.Box3 {
+    this.rotatableContent.updateWorldMatrix(true, false);
+    this.referenceGroup.updateWorldMatrix(true, false);
+    const box = new THREE.Box3();
+    for (const point of this.rotatableFitPoints)
+      box.expandByPoint(this.rotatableContent.localToWorld(point.clone()));
+    for (const point of this.referenceFitPoints)
+      box.expandByPoint(this.referenceGroup.localToWorld(point.clone()));
+    if (!box.isEmpty()) box.expandByScalar(this.fitPadding);
+    return box;
+  }
+
   private fitWithBasis(forward: THREE.Vector3, up: THREE.Vector3) {
-    if (!this.display?.atoms.length) return;
+    const box = this.worldFitBounds();
+    if (box.isEmpty()) return;
     forward.normalize();
     up.addScaledVector(forward, -up.dot(forward)).normalize();
     const right = new THREE.Vector3().crossVectors(forward, up).normalize();
-    const box = new THREE.Box3();
-    this.fitPoints.forEach((point) => box.expandByPoint(point));
     const center = box.getCenter(new THREE.Vector3());
     const corners: THREE.Vector3[] = [];
     for (const x of [box.min.x, box.max.x])
@@ -942,15 +1000,15 @@ export class SceneController {
         for (const z of [box.min.z, box.max.z])
           corners.push(new THREE.Vector3(x, y, z).sub(center));
     const halfWidth = Math.max(
-      1,
+      0.5,
       ...corners.map((corner) => Math.abs(corner.dot(right)) * 1.08),
     );
     const halfHeight = Math.max(
-      1,
+      0.5,
       ...corners.map((corner) => Math.abs(corner.dot(up)) * 1.08),
     );
     const halfDepth = Math.max(
-      1,
+      0.5,
       ...corners.map((corner) => Math.abs(corner.dot(forward)) * 1.08),
     );
     const aspect = Math.max(
@@ -972,6 +1030,7 @@ export class SceneController {
       distance + halfDepth * 2,
     );
     const orthoHeight = Math.max(halfHeight, halfWidth / aspect);
+    this.orthographic.zoom = 1;
     this.orthographic.top = orthoHeight;
     this.orthographic.bottom = -orthoHeight;
     this.orthographic.left = -orthoHeight * aspect;
@@ -989,7 +1048,7 @@ export class SceneController {
   }
   fit() {
     const forward = this.controls.target.clone().sub(this.camera.position);
-    if (forward.lengthSq() < 1e-12) forward.set(-1, -1, -1);
+    if (forward.lengthSq() < 1e-12) forward.copy(DEFAULT_FORWARD);
     this.fitWithBasis(forward, this.camera.up.clone());
   }
   orientAndFit(axis: CrystallographicAxis) {
@@ -1003,7 +1062,7 @@ export class SceneController {
   center(stableId: string) {
     const atom = this.display?.atoms.find((item) => item.stableId === stableId);
     if (atom) {
-      this.controls.target.fromArray(atom.cartesian);
+      this.controls.target.copy(this.worldAtomPoint(atom));
       this.controls.update();
       this.render();
     }
@@ -1013,9 +1072,7 @@ export class SceneController {
   ): { x: number; y: number; visible: boolean } | undefined {
     const atom = this.display?.atoms[atomId];
     if (!atom) return;
-    const p = new THREE.Vector3()
-      .fromArray(atom.cartesian)
-      .project(this.camera);
+    const p = this.worldAtomPoint(atom).project(this.camera);
     return {
       x: ((p.x + 1) * this.container.clientWidth) / 2,
       y: ((1 - p.y) * this.container.clientHeight) / 2,
@@ -1023,10 +1080,11 @@ export class SceneController {
     };
   }
   reset() {
-    this.camera.position.set(8, 8, 12);
-    this.controls.target.set(0, 0, 0);
-    this.controls.update();
-    this.render();
+    this.clearGesture();
+    this.rotatablePivot.quaternion.identity();
+    this.orthographic.zoom = 1;
+    this.orthographic.updateProjectionMatrix();
+    this.fitWithBasis(DEFAULT_FORWARD.clone(), DEFAULT_UP.clone());
   }
   private resize() {
     const width = Math.max(1, this.container.clientWidth);
@@ -1062,8 +1120,50 @@ export class SceneController {
       light.target.updateMatrixWorld();
     }
   }
+  private updateDebugData() {
+    this.camera.updateMatrixWorld();
+    const project = (point: THREE.Vector3) => {
+      const value = point.clone().project(this.camera);
+      return [value.x, value.y, value.z].map((item) => Number(item.toFixed(6)));
+    };
+    this.container.dataset.structureQuaternion = [
+      this.rotatablePivot.quaternion.x,
+      this.rotatablePivot.quaternion.y,
+      this.rotatablePivot.quaternion.z,
+      this.rotatablePivot.quaternion.w,
+    ]
+      .map((item) => item.toFixed(6))
+      .join(",");
+    this.container.dataset.cameraPosition = this.camera.position
+      .toArray()
+      .map((item) => item.toFixed(6))
+      .join(",");
+    this.container.dataset.cameraTarget = this.controls.target
+      .toArray()
+      .map((item) => item.toFixed(6))
+      .join(",");
+    this.container.dataset.orthographicZoom = this.orthographic.zoom.toFixed(6);
+    this.container.dataset.referenceProjection = JSON.stringify(
+      this.referenceProbePoints.map((point) => project(point)),
+    );
+    this.container.dataset.structureProjection = JSON.stringify(
+      this.visibleAtoms
+        .slice(0, 8)
+        .map((atom) => project(this.worldAtomPoint(atom))),
+    );
+    const bounds = this.worldFitBounds();
+    const projectedBounds: number[][] = [];
+    if (!bounds.isEmpty())
+      for (const x of [bounds.min.x, bounds.max.x])
+        for (const y of [bounds.min.y, bounds.max.y])
+          for (const z of [bounds.min.z, bounds.max.z])
+            projectedBounds.push(project(new THREE.Vector3(x, y, z)));
+    this.container.dataset.fitBoundsProjection =
+      JSON.stringify(projectedBounds);
+  }
   private renderNow() {
     this.updateLights();
+    this.updateDebugData();
     this.renderer.render(this.scene, this.camera);
   }
   render() {
@@ -1094,7 +1194,7 @@ export class SceneController {
     this.orthographic.updateProjectionMatrix();
   }
   private disposeGroup(group: THREE.Group) {
-    this.scene.remove(group);
+    group.parent?.remove(group);
     group.traverse((object) => {
       const mesh = object as THREE.Mesh;
       mesh.geometry?.dispose();
@@ -1118,12 +1218,18 @@ export class SceneController {
     canvas.removeEventListener("pointerup", this.pointerUp, true);
     canvas.removeEventListener("pointercancel", this.pointerCancel, true);
     canvas.removeEventListener("lostpointercapture", this.pointerCancel, true);
-    window.removeEventListener("keydown", this.escapeGesture);
+    window.removeEventListener("keydown", this.escapeGesture, true);
     this.controls.dispose();
-    this.disposeGroup(this.structureGroup);
-    this.disposeGroup(this.bondGroup);
-    this.disposeGroup(this.overlayGroup);
-    this.disposeGroup(this.selectionGroup);
+    for (const group of [
+      this.structureGroup,
+      this.bondGroup,
+      this.overlayGroup,
+      this.selectionGroup,
+      this.cellGroup,
+      this.axesGroup,
+      this.referenceOverlayGroup,
+    ])
+      this.disposeGroup(group);
     this.renderer.dispose();
     canvas.remove();
   }

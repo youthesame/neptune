@@ -105,6 +105,24 @@ local(
       .click();
     await expect(viewer).toHaveAttribute("data-selected-count", "3");
     await expect(viewer).toHaveAttribute("data-style-override-count", "3");
+    const canvasBox = (await viewer.locator("canvas").boundingBox())!;
+    await page.keyboard.down("Shift");
+    await page.mouse.move(
+      canvasBox.x + canvasBox.width * 0.45,
+      canvasBox.y + canvasBox.height * 0.45,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      canvasBox.x + canvasBox.width * 0.58,
+      canvasBox.y + canvasBox.height * 0.52,
+      { steps: 8 },
+    );
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    const rotatedQuaternion = await viewer.getAttribute(
+      "data-structure-quaternion",
+    );
+    expect(rotatedQuaternion).not.toBe("0.000000,0.000000,0.000000,1.000000");
     await page.getByRole("tab", { name: "Analyze" }).click();
     await page.getByRole("radio", { name: "Short contacts" }).click();
     await page
@@ -117,6 +135,21 @@ local(
     await expect(viewer).toHaveAttribute("data-bond-count", "1200");
     await expect(viewer).toHaveAttribute("data-component-count", "16");
     await expect(viewer).toHaveAttribute("data-style-override-count", "3");
+    await expect(viewer).toHaveAttribute(
+      "data-structure-quaternion",
+      rotatedQuaternion!,
+    );
+    await page.getByRole("button", { name: "Reset", exact: true }).click();
+    await expect(viewer).toHaveAttribute(
+      "data-structure-quaternion",
+      "0.000000,0.000000,0.000000,1.000000",
+    );
+    const fittedBounds = JSON.parse(
+      (await viewer.getAttribute("data-fit-bounds-projection"))!,
+    ) as number[][];
+    expect(
+      Math.max(...fittedBounds.flatMap(([x, y]) => [Math.abs(x), Math.abs(y)])),
+    ).toBeLessThanOrEqual(1.001);
     await page.getByRole("button", { name: /1×1×1/ }).click();
     await expect(viewer).toHaveAttribute("data-atom-count", "144");
     await expect(viewer).toHaveAttribute("data-bond-count", "150");
