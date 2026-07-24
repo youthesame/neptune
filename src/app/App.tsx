@@ -15,6 +15,7 @@ import {
 import type { CrystallographicAxis } from "../core/camera";
 import { validateFileSize } from "../core/limits";
 import type {
+  AtomDisplayStyle,
   CrystalStructure,
   DisplayStructure,
   PreparedStructure,
@@ -31,7 +32,7 @@ import { CrystalViewer } from "../viewer/CrystalViewer";
 import { StructureWorkerClient } from "../workers/client";
 import { Inspector } from "./Inspector";
 import { StructureInformationDialog } from "./StructureInformationDialog";
-import { useAppStore, type DisplayPreset } from "./store";
+import { useAppStore } from "./store";
 
 const samples = [
   {
@@ -43,7 +44,7 @@ const samples = [
   { name: "Water", file: "water.pdb", kind: "Small PDB molecule" },
   { name: "Benzene", file: "benzene.xyz", kind: "XYZ bond inference" },
 ];
-const presets: [DisplayPreset, string][] = [
+const presets: [AtomDisplayStyle, string][] = [
   ["ball-and-stick", "Ball-and-stick"],
   ["stick", "Stick"],
   ["space-filling", "Space-filling"],
@@ -303,8 +304,8 @@ export default function App() {
           onSample={(file) => void openSample(file)}
         />
       )}
-      {state.selectedAtomIds.length > 0 && (
-        <div className="selection-bar">
+      {state.selectedAtomIds.length > 0 && !state.selectionEditing && (
+        <div className="selection-bar" aria-live="polite">
           <strong>{state.selectedAtomIds.length} atoms selected</strong>
           <button
             onClick={() =>
@@ -313,7 +314,7 @@ export default function App() {
           >
             Edit selection
           </button>
-          <button onClick={state.clearSelection}>Clear</button>
+          <button onClick={state.clearSelection}>Clear selection</button>
         </div>
       )}
       <StatusBar />
@@ -379,10 +380,10 @@ function ViewportToolbar() {
         ))}
       </div>
       <select
-        aria-label="Display style"
+        aria-label="Global display style"
         value={state.preset}
         onChange={(event) =>
-          state.set({ preset: event.target.value as DisplayPreset })
+          state.set({ preset: event.target.value as AtomDisplayStyle })
         }
       >
         {presets.map(([value, label]) => (

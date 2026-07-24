@@ -387,8 +387,30 @@ p {
   box-shadow: 0 8px 30px #0006;
   font-size: 12px;
 }
-.selection-editor > button:first-child {
-  margin-bottom: 8px;
+.selection-editor-header {
+  position: sticky;
+  top: -14px;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.selection-editor-header h2 {
+  margin: 0;
+  font-size: 14px;
+}
+.selection-editor-header span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.selection-list > summary {
+  cursor: pointer;
+  margin: 14px 0 9px;
+  color: var(--accent-2);
 }
 .color-picker {
   display: flex !important;
@@ -604,6 +626,25 @@ p {
 .dialog-atoms .table-scroll {
   max-height: 48vh;
   border: 1px solid var(--border);
+}
+.atom-table-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.atom-table-actions span {
+  color: var(--accent-2);
+  margin-right: auto;
+}
+.selection-rectangle {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+  border: 1px solid var(--accent-2);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: 0 0 0 1px #0005;
 }
 .warning-list {
   color: var(--warn);
@@ -974,6 +1015,16 @@ p {
   }
   .dialog-summary {
     grid-template-columns: 1fr 1fr;
+  }
+  .atom-info-table {
+    min-width: 0;
+  }
+  .atom-info-table th:nth-child(n + 4):nth-child(-n + 9),
+  .atom-info-table td:nth-child(n + 4):nth-child(-n + 9) {
+    display: none;
+  }
+  .selection-editor-header {
+    top: 0;
   }
   .selection-bar {
     bottom: 50px;

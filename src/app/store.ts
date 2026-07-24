@@ -8,6 +8,8 @@ import {
 } from "../core/colors";
 import type {
   AtomColorOverrides,
+  AtomDisplayStyle,
+  AtomStyleOverrides,
   ComponentColorOverrides,
   ContactResult,
   CrystalStructure,
@@ -21,8 +23,6 @@ import { angle, distance, torsion } from "../core/math";
 import { buildDisplayStructure } from "../core/pipeline";
 import type { CrystallographicAxis } from "../core/camera";
 
-export type DisplayPreset =
-  "ball-and-stick" | "stick" | "space-filling" | "wireframe" | "atom-only";
 export type Tool = "select" | "distance" | "angle" | "torsion";
 export interface Measurement {
   readonly id: string;
@@ -42,7 +42,7 @@ interface State {
   display?: DisplayStructure;
   packing?: PackingSettings;
   disorderFilter: DisorderFilter;
-  preset: DisplayPreset;
+  preset: AtomDisplayStyle;
   projection: "perspective" | "orthographic";
   showHydrogen: boolean;
   showCell: boolean;
@@ -50,6 +50,7 @@ interface State {
   showLabels: boolean;
   showContacts: boolean;
   selectedAtomIds: string[];
+  atomStyleOverrides: AtomStyleOverrides;
   atomColorOverrides: AtomColorOverrides;
   componentColorOverrides: ComponentColorOverrides;
   tool: Tool;
@@ -71,9 +72,13 @@ interface State {
   setPacking: (packing: PackingSettings) => void;
   setDisorderFilter: (filter: DisorderFilter) => void;
   set: (patch: Partial<State>) => void;
-  select: (stableId: string, toggle: boolean) => void;
-  pickAtom: (instanceId: number, toggle: boolean) => void;
+  toggleAtomSelection: (stableId: string) => void;
+  toggleAtomSelections: (stableIds: readonly string[]) => void;
+  pickAtom: (instanceId: number) => void;
   clearSelection: () => void;
+  applySelectedStyle: (style: AtomDisplayStyle) => void;
+  clearSelectedStyleOverrides: () => void;
+  resetStyleOverrides: () => void;
   applySelectedAtomColor: (color: string) => void;
   applySelectedComponentColor: (color: string) => void;
   clearSelectedColors: () => void;
@@ -101,6 +106,7 @@ export const useAppStore = create<State>((set, get) => ({
   showLabels: false,
   showContacts: true,
   selectedAtomIds: [],
+  atomStyleOverrides: {},
   atomColorOverrides: emptyColorOverrides.atomColorOverrides,
   componentColorOverrides: emptyColorOverrides.componentColorOverrides,
   tool: "select",
@@ -120,6 +126,7 @@ export const useAppStore = create<State>((set, get) => ({
       disorderFilter: showAllDisorder,
       display,
       selectedAtomIds: [],
+      atomStyleOverrides: {},
       atomColorOverrides: {},
       componentColorOverrides: {},
       measurements: [],
@@ -173,20 +180,27 @@ export const useAppStore = create<State>((set, get) => ({
     }
   },
   set: (patch) => set(patch),
-  select: (stableId, toggle) =>
+  toggleAtomSelection: (stableId) =>
     set((state) => ({
-      selectedAtomIds: toggle
-        ? state.selectedAtomIds.includes(stableId)
-          ? state.selectedAtomIds.filter((id) => id !== stableId)
-          : [...state.selectedAtomIds, stableId]
-        : [stableId],
+      selectedAtomIds: state.selectedAtomIds.includes(stableId)
+        ? state.selectedAtomIds.filter((id) => id !== stableId)
+        : [...state.selectedAtomIds, stableId],
     })),
-  pickAtom: (instanceId, toggle) => {
+  toggleAtomSelections: (stableIds) =>
+    set((state) => {
+      const selected = new Set(state.selectedAtomIds);
+      for (const stableId of new Set(stableIds)) {
+        if (selected.has(stableId)) selected.delete(stableId);
+        else selected.add(stableId);
+      }
+      return { selectedAtomIds: [...selected] };
+    }),
+  pickAtom: (instanceId) => {
     const state = get();
     const atom = state.display?.atoms[instanceId];
     if (!atom) return;
     if (state.tool === "select") {
-      state.select(atom.stableId, toggle);
+      state.toggleAtomSelection(atom.stableId);
       return;
     }
     const required = { distance: 2, angle: 3, torsion: 4 }[state.tool];
@@ -219,6 +233,21 @@ export const useAppStore = create<State>((set, get) => ({
     });
   },
   clearSelection: () => set({ selectedAtomIds: [], selectionEditing: false }),
+  applySelectedStyle: (style) =>
+    set((state) => {
+      const atomStyleOverrides = { ...state.atomStyleOverrides };
+      for (const stableId of state.selectedAtomIds)
+        atomStyleOverrides[stableId] = style;
+      return { atomStyleOverrides };
+    }),
+  clearSelectedStyleOverrides: () =>
+    set((state) => {
+      const atomStyleOverrides = { ...state.atomStyleOverrides };
+      for (const stableId of state.selectedAtomIds)
+        delete atomStyleOverrides[stableId];
+      return { atomStyleOverrides };
+    }),
+  resetStyleOverrides: () => set({ atomStyleOverrides: {} }),
   applySelectedAtomColor: (color) =>
     set((state) => ({
       atomColorOverrides: assignSelectedAtomColor(

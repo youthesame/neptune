@@ -246,6 +246,9 @@ export interface ContactResult {
   readonly donorAcceptorDistance?: number;
 }
 
+export type AtomDisplayStyle =
+  "ball-and-stick" | "stick" | "space-filling" | "wireframe" | "atom-only";
+export type AtomStyleOverrides = Readonly<Record<string, AtomDisplayStyle>>;
 export type AtomColorOverrides = Readonly<Record<string, string>>;
 export type ComponentColorOverrides = Readonly<Record<string, string>>;
 export interface ColorOverrideState {

@@ -5,6 +5,7 @@ import { contactsToCsv } from "../core/contacts";
 import {
   disorderAssemblyKey,
   UNASSEMBLED_DISORDER_KEY,
+  type AtomDisplayStyle,
   type BondedFilter,
   type ContactResult,
   type MolecularRelation,
@@ -13,9 +14,9 @@ import {
 import { downloadText } from "../formats";
 import type { StructureWorkerClient } from "../workers/client";
 import { ComparePanel, type ComparisonEntry } from "./ComparePanel";
-import { useAppStore, type DisplayPreset } from "./store";
+import { useAppStore } from "./store";
 
-const presets: [DisplayPreset, string][] = [
+const presets: [AtomDisplayStyle, string][] = [
   ["ball-and-stick", "Ball-and-stick"],
   ["stick", "Stick"],
   ["space-filling", "Space-filling"],
@@ -126,7 +127,7 @@ function DisplayPanel() {
   const state = useAppStore();
   return (
     <div className="panel-content">
-      <h3>Representation</h3>
+      <h3>Global representation</h3>
       <div className="preset-list">
         {presets.map(([value, label]) => (
           <button
@@ -740,49 +741,133 @@ function SelectionEditor() {
   const selected = (state.display?.atoms ?? []).filter((atom) =>
     state.selectedAtomIds.includes(atom.stableId),
   );
+  const explicitStyles = selected.map(
+    (atom) => state.atomStyleOverrides[atom.stableId],
+  );
+  const firstStyle = explicitStyles[0];
+  const mixedStyles = explicitStyles.some((style) => style !== firstStyle);
+  const resolvedStyle = mixedStyles
+    ? "mixed"
+    : (firstStyle ?? "inherit-global");
+  const [styleDraft, setStyleDraft] = useState<
+    AtomDisplayStyle | "inherit-global" | "mixed"
+  >();
+  const style = styleDraft ?? resolvedStyle;
+  const applyStyle = () => {
+    if (style === "inherit-global") state.clearSelectedStyleOverrides();
+    else if (style !== "mixed") state.applySelectedStyle(style);
+    setStyleDraft(undefined);
+  };
   return (
     <div className="panel-content selection-editor">
-      <button onClick={() => state.set({ selectionEditing: false })}>
-        <ArrowLeft />
-        Back
-      </button>
-      <h3>Edit selection</h3>
-      <p>
-        {selected.length} atoms in{" "}
-        {new Set(selected.map((atom) => atom.componentInstanceId)).size}{" "}
-        displayed components.
-      </p>
-      <label className="color-picker">
-        Selected color
-        <input
-          type="color"
-          value={color}
-          onChange={(event) => setColor(event.target.value)}
-        />
-      </label>
-      <button
-        className="primary full"
-        onClick={() => state.applySelectedAtomColor(color)}
-      >
-        Color selected atoms
-      </button>
-      <button
-        className="full"
-        onClick={() => state.applySelectedComponentColor(color)}
-      >
-        Color their whole components
-      </button>
-      <button className="full" onClick={state.clearSelectedColors}>
-        Clear colors in selected scope
-      </button>
-      <button className="full" onClick={state.resetColors}>
-        Reset all custom colors
-      </button>
-      <p className="hint">
-        Color precedence is atom override, then component override, then the
-        element default. Selection remains visible as a separate wireframe halo.
-      </p>
-      <div className="selection-list">
+      <header className="selection-editor-header">
+        <button onClick={() => state.set({ selectionEditing: false })}>
+          <ArrowLeft />
+          Back
+        </button>
+        <div>
+          <h2>Edit selection</h2>
+          <span>{selected.length} selected</span>
+        </div>
+        <button onClick={state.clearSelection}>Clear selection</button>
+      </header>
+
+      <section aria-labelledby="selected-style-heading">
+        <h3 id="selected-style-heading">Selected atom style</h3>
+        <label>
+          Display style
+          <select
+            aria-label="Selected atom display style"
+            value={style}
+            onChange={(event) =>
+              setStyleDraft(
+                event.target.value as
+                  AtomDisplayStyle | "inherit-global" | "mixed",
+              )
+            }
+          >
+            {mixedStyles && (
+              <option value="mixed" disabled>
+                Mixed styles
+              </option>
+            )}
+            <option value="inherit-global">Inherit global</option>
+            {presets.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          className="primary full"
+          onClick={applyStyle}
+          disabled={!selected.length || style === "mixed"}
+        >
+          Apply style
+        </button>
+        <button
+          className="full"
+          onClick={() => {
+            state.clearSelectedStyleOverrides();
+            setStyleDraft(undefined);
+          }}
+        >
+          Clear selected style overrides
+        </button>
+        <button
+          className="full"
+          onClick={() => {
+            state.resetStyleOverrides();
+            setStyleDraft(undefined);
+          }}
+        >
+          Reset all style overrides
+        </button>
+        <p className="hint">
+          Applies only to selected atoms. Unselected atoms continue to use the
+          global display style. Bonds remain visible when either endpoint uses a
+          bonded style. Wireframe endpoints use line bonds; solid bonded styles
+          use cylinders.
+        </p>
+      </section>
+
+      <section aria-labelledby="selected-colors-heading">
+        <h3 id="selected-colors-heading">Selected colors</h3>
+        <label className="color-picker">
+          Selected color
+          <input
+            type="color"
+            value={color}
+            onChange={(event) => setColor(event.target.value)}
+          />
+        </label>
+        <button
+          className="primary full"
+          onClick={() => state.applySelectedAtomColor(color)}
+        >
+          Color selected atoms
+        </button>
+        <button
+          className="full"
+          onClick={() => state.applySelectedComponentColor(color)}
+        >
+          Color their whole components
+        </button>
+        <button className="full" onClick={state.clearSelectedColors}>
+          Clear colors in selected scope
+        </button>
+        <button className="full" onClick={state.resetColors}>
+          Reset all custom colors
+        </button>
+        <p className="hint">
+          Color and style overrides are independent. Color precedence is atom
+          override, then component override, then the element default.
+        </p>
+      </section>
+
+      <details className="selection-list">
+        <summary>Selected atoms ({selected.length})</summary>
         {selected.slice(0, 100).map((atom) => (
           <div className="selection-card" key={atom.stableId}>
             <b>
@@ -798,7 +883,7 @@ function SelectionEditor() {
             </p>
           </div>
         ))}
-      </div>
+      </details>
     </div>
   );
 }

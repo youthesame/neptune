@@ -17,6 +17,18 @@ export function StructureInformationDialog() {
     );
   }, [search, state.display]);
   const shown = matches.slice(0, 500);
+  const selectedSet = new Set(state.selectedAtomIds);
+  const selectedShown = shown.filter((atom) => selectedSet.has(atom.stableId));
+  const allShownSelected =
+    shown.length > 0 && selectedShown.length === shown.length;
+  const toggleShown = () =>
+    state.toggleAtomSelections(
+      allShownSelected
+        ? shown.map((atom) => atom.stableId)
+        : shown
+            .filter((atom) => !selectedSet.has(atom.stableId))
+            .map((atom) => atom.stableId),
+    );
   return (
     <Dialog.Root
       open={state.structureInfoOpen}
@@ -84,6 +96,20 @@ export function StructureInformationDialog() {
                 Showing {shown.length} of {matches.length} matching atoms
               </span>
             </div>
+            <div className="atom-table-actions" aria-live="polite">
+              <span>{state.selectedAtomIds.length} selected</span>
+              <button onClick={toggleShown} disabled={!shown.length}>
+                {allShownSelected
+                  ? "Clear shown selection"
+                  : "Select all shown"}
+              </button>
+              <button
+                onClick={state.clearSelection}
+                disabled={!state.selectedAtomIds.length}
+              >
+                Clear selection
+              </button>
+            </div>
             <label className="search">
               <Search />
               <span className="sr-only">Search atoms</span>
@@ -97,6 +123,7 @@ export function StructureInformationDialog() {
               <table className="semantic-table atom-info-table">
                 <thead>
                   <tr>
+                    <th>Selected</th>
                     <th>Atom</th>
                     <th>Element</th>
                     <th>Cartesian coordinates (Å)</th>
@@ -110,24 +137,38 @@ export function StructureInformationDialog() {
                 </thead>
                 <tbody>
                   {shown.map((atom) => {
-                    const selected = state.selectedAtomIds.includes(
-                      atom.stableId,
-                    );
-                    const select = (toggle: boolean) =>
-                      state.select(atom.stableId, toggle);
+                    const selected = selectedSet.has(atom.stableId);
+                    const select = () =>
+                      state.toggleAtomSelection(atom.stableId);
                     return (
                       <tr
                         key={atom.stableId}
                         tabIndex={0}
                         aria-selected={selected}
-                        onClick={(event) => select(event.shiftKey)}
+                        onClick={select}
                         onKeyDown={(event) => {
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
-                            select(event.shiftKey);
+                            select();
                           }
                         }}
                       >
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            aria-label={`Select ${atom.label}, component ${atom.componentInstanceId}`}
+                            onClick={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => {
+                              event.stopPropagation();
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                select();
+                              }
+                            }}
+                            onChange={select}
+                          />
+                        </td>
                         <th scope="row">{atom.label}</th>
                         <td>{atom.element}</td>
                         <td>

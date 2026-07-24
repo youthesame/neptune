@@ -2,19 +2,27 @@ import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../app/store";
 import { SceneController } from "./SceneController";
 
-function handleScenePick(id: number | undefined, shift: boolean) {
+interface RectangleBounds {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+function handleScenePick(id: number | undefined, modified: boolean) {
   const state = useAppStore.getState();
-  if (id === undefined) {
-    if (state.tool === "select") state.clearSelection();
+  if (id !== undefined) {
+    state.pickAtom(id);
     return;
   }
-  state.pickAtom(id, shift);
+  if (state.tool === "select" && !modified) state.clearSelection();
 }
 
 export function CrystalViewer() {
   const ref = useRef<HTMLDivElement>(null);
   const controller = useRef<SceneController | null>(null);
   const [hovered, setHovered] = useState<number>();
+  const [rectangle, setRectangle] = useState<RectangleBounds>();
   const state = useAppStore();
 
   useEffect(() => {
@@ -22,6 +30,14 @@ export function CrystalViewer() {
     controller.current = new SceneController(ref.current, {
       onPick: handleScenePick,
       onHover: setHovered,
+      onRectangle: setRectangle,
+      onBoxSelect: (instanceIds) => {
+        const current = useAppStore.getState();
+        const stableIds = instanceIds
+          .map((id) => current.display?.atoms[id]?.stableId)
+          .filter((id): id is string => Boolean(id));
+        current.toggleAtomSelections(stableIds);
+      },
     });
     const onShot = (event: Event) => {
       const detail = (
@@ -51,36 +67,55 @@ export function CrystalViewer() {
   }, []);
 
   useEffect(() => {
+    const current = useAppStore.getState();
     controller.current?.update(
       state.structure,
       state.display,
-      state.preset,
+      current.preset,
       state.showHydrogen,
       state.showCell,
       state.showAxes,
       state.showLabels,
-      state.selectedAtomIds,
+      current.selectedAtomIds,
       state.contacts,
       state.showContacts,
       state.measurements,
       state.atomColorOverrides,
       state.componentColorOverrides,
+      current.atomStyleOverrides,
+      state.theme,
     );
   }, [
     state.structure,
     state.display,
-    state.preset,
     state.showHydrogen,
     state.showCell,
     state.showAxes,
     state.showLabels,
-    state.selectedAtomIds,
     state.contacts,
     state.showContacts,
     state.measurements,
     state.atomColorOverrides,
     state.componentColorOverrides,
+    state.theme,
   ]);
+  useEffect(
+    () =>
+      controller.current?.updateAtomStyles(
+        state.preset,
+        state.atomStyleOverrides,
+        useAppStore.getState().selectedAtomIds,
+      ),
+    [state.preset, state.atomStyleOverrides],
+  );
+  useEffect(
+    () => controller.current?.updateSelection(state.selectedAtomIds),
+    [state.selectedAtomIds],
+  );
+  useEffect(
+    () => controller.current?.setInteractionMode(state.tool),
+    [state.tool],
+  );
   useEffect(
     () => controller.current?.setProjection(state.projection),
     [state.projection],
@@ -130,13 +165,17 @@ export function CrystalViewer() {
     <div
       className="viewer"
       ref={ref}
-      role="img"
+      role="application"
+      tabIndex={0}
+      aria-describedby="viewer-interaction-help"
       data-atom-count={state.display?.atoms.length ?? 0}
       data-bond-count={state.display?.bonds.length ?? 0}
       data-component-count={componentCount}
       data-max-bond-length={maximumBondLength}
       data-finite-offset-bond-count={finiteOffsetBondCount}
       data-component-colored-atom-count={componentColoredAtomCount}
+      data-style-override-count={Object.keys(state.atomStyleOverrides).length}
+      data-selected-count={state.selectedAtomIds.length}
       data-has-periodic-graph-shift={
         state.prepared?.bonds.some((bond) => bond.shiftAToB.some(Boolean)) ??
         false
@@ -147,17 +186,30 @@ export function CrystalViewer() {
           : "Empty crystal structure viewport"
       }
     >
+      <div id="viewer-interaction-help" className="tool-instruction">
+        {state.tool === "select"
+          ? "Click atoms to toggle · Shift-drag to box select · Drag to rotate"
+          : `${state.tool}: select atom ${state.selectedAtomIds.length + 1} of ${
+              { distance: 2, angle: 3, torsion: 4 }[state.tool]
+            }`}
+      </div>
+      {rectangle && (
+        <div
+          className="selection-rectangle"
+          aria-hidden="true"
+          style={{
+            left: rectangle.left,
+            top: rectangle.top,
+            width: rectangle.right - rectangle.left,
+            height: rectangle.bottom - rectangle.top,
+          }}
+        />
+      )}
       {hoverAtom && (
         <div className="hover-card">
           {hoverAtom.label} · {hoverAtom.element}
           <br />
-          {hoverAtom.cartesian.map((v) => v.toFixed(3)).join(", ")} Å
-        </div>
-      )}
-      {state.tool !== "select" && (
-        <div className="tool-instruction">
-          {state.tool}: select atom {state.selectedAtomIds.length + 1} of{" "}
-          {{ distance: 2, angle: 3, torsion: 4 }[state.tool]}
+          {hoverAtom.cartesian.map((value) => value.toFixed(3)).join(", ")} Å
         </div>
       )}
     </div>

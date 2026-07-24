@@ -16,8 +16,74 @@ async function openSodiumChloride(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Sodium chloride/ }).click();
   await expect(
-    page.getByRole("img", { name: /Interactive 3D view/ }),
+    page.getByRole("application", { name: /Interactive 3D view/ }),
   ).toBeVisible();
+}
+
+async function openWater(page: Page) {
+  await page.goto("/");
+  await page.getByRole("button", { name: /Water/ }).click();
+  await expect(
+    page.getByRole("application", { name: /Interactive 3D view/ }),
+  ).toBeVisible();
+}
+
+async function selectionPixels(page: Page) {
+  return page
+    .locator(".viewer canvas")
+    .evaluate((canvas: HTMLCanvasElement) => {
+      const context = canvas.getContext("webgl2", {
+        preserveDrawingBuffer: true,
+      });
+      if (!context) throw new Error("WebGL readback unavailable");
+      const width = canvas.width;
+      const height = canvas.height;
+      const data = new Uint8Array(width * height * 4);
+      context.readPixels(
+        0,
+        0,
+        width,
+        height,
+        context.RGBA,
+        context.UNSIGNED_BYTE,
+        data,
+      );
+      let count = 0;
+      let rimCount = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let axisRed = 0;
+      let axisGreen = 0;
+      let axisBlue = 0;
+      for (let offset = 0; offset < data.length; offset += 4) {
+        const red = data[offset];
+        const green = data[offset + 1];
+        const blue = data[offset + 2];
+        if (red > 180 && red - green > 45 && red - blue > 35) axisRed += 1;
+        if (green > 150 && green - red > 25 && green - blue > 15)
+          axisGreen += 1;
+        if (blue > 170 && blue - red > 35 && blue - green > 15) axisBlue += 1;
+        if (red > 130 && blue > 65 && red - green > 45 && blue - green > 25)
+          rimCount += 1;
+        if (red > 130 && blue > 65 && red - green > 55 && blue - green > 40) {
+          const pixel = offset / 4;
+          count += 1;
+          sumX += pixel % width;
+          sumY += height - 1 - Math.floor(pixel / width);
+        }
+      }
+      return {
+        count,
+        rimCount,
+        x: count ? sumX / count : 0,
+        y: count ? sumY / count : 0,
+        width,
+        height,
+        axisRed,
+        axisGreen,
+        axisBlue,
+      };
+    });
 }
 
 test("reclaims the sidebar width and keeps structure information closed by default", async ({
@@ -26,7 +92,7 @@ test("reclaims the sidebar width and keeps structure information closed by defau
   await openSodiumChloride(page);
   await expect(page.locator(".left-panel")).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  const viewer = page.getByRole("img", { name: /Interactive 3D view/ });
+  const viewer = page.getByRole("application", { name: /Interactive 3D view/ });
   expect((await viewer.boundingBox())!.width).toBeGreaterThan(800);
 
   const trigger = page.getByRole("button", { name: "Structure information" });
@@ -122,31 +188,235 @@ test("runs first-class contact presets and exposes editable criteria", async ({
   await expect(page.locator(".contact-results button").first()).toBeVisible();
 });
 
-test("keeps selection explicit and applies atom or whole-component colors", async ({
+test("toggles multiple selections and keeps style and color overrides independent", async ({
   page,
 }) => {
   await openSodiumChloride(page);
+  const viewer = page.getByRole("application", {
+    name: /Interactive 3D view/,
+  });
   await page.getByRole("button", { name: "Structure information" }).click();
-  const rows = page.locator(".atom-info-table tbody tr");
+  const dialog = page.getByRole("dialog", { name: "Structure information" });
+  const rows = dialog.locator(".atom-info-table tbody tr");
+
   await rows.nth(0).click();
-  await rows.nth(1).click({ modifiers: ["Shift"] });
+  await rows.nth(1).click();
+  await expect(dialog.getByText("2 selected", { exact: true })).toBeVisible();
+  await rows.nth(0).click();
+  await expect(dialog.getByText("1 selected", { exact: true })).toBeVisible();
+
+  const firstCheckbox = rows.nth(0).getByRole("checkbox");
+  await firstCheckbox.focus();
+  await page.keyboard.press("Space");
+  await expect(firstCheckbox).toBeChecked();
+  await expect(dialog.getByText("2 selected", { exact: true })).toBeVisible();
   await page
     .getByRole("button", { name: "Close structure information" })
     .click();
+
   await expect(page.getByText("2 atoms selected")).toBeVisible();
+  await expect(viewer).toHaveAttribute("data-selected-count", "2");
+  const sceneRevision = await viewer.getAttribute("data-scene-revision");
   await page.getByRole("button", { name: "Edit selection" }).click();
-  await page.getByLabel("Selected color").fill("#ff3366");
+  const styleSelect = page.getByLabel("Selected atom display style");
+  for (const style of [
+    "ball-and-stick",
+    "stick",
+    "space-filling",
+    "wireframe",
+    "atom-only",
+  ]) {
+    await styleSelect.selectOption(style);
+    await page.getByRole("button", { name: "Apply style" }).click();
+    await expect(viewer).toHaveAttribute("data-style-override-count", "2");
+    await expect(viewer).toHaveAttribute("data-scene-revision", sceneRevision!);
+  }
+  await styleSelect.selectOption("inherit-global");
+  await page.getByRole("button", { name: "Apply style" }).click();
+  await expect(viewer).toHaveAttribute("data-style-override-count", "0");
+
+  await page
+    .getByRole("textbox", { name: "Selected color", exact: true })
+    .fill("#ff3366");
   await page.getByRole("button", { name: "Color selected atoms" }).click();
-  await page
-    .getByRole("button", { name: "Color their whole components" })
-    .click();
-  await page
-    .getByRole("button", { name: "Clear colors in selected scope" })
-    .click();
+  await styleSelect.selectOption("wireframe");
+  await page.getByRole("button", { name: "Apply style" }).click();
   await page.getByRole("button", { name: "Reset all custom colors" }).click();
+  await expect(viewer).toHaveAttribute("data-style-override-count", "2");
+  await page.getByRole("button", { name: "Reset all style overrides" }).click();
+  await expect(viewer).toHaveAttribute("data-style-override-count", "0");
   await expect(
-    page.getByText(/Color precedence is atom override/),
+    page.getByText(/Color and style overrides are independent/),
   ).toBeVisible();
+
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  await expect(viewer).toHaveAttribute("data-selected-count", "0");
+  await expect(page.getByText("2 atoms selected")).toHaveCount(0);
+  await expect(page.locator(".status")).toContainText("0 selected");
+});
+
+test("renders colored axes and visible selection rims in every style and theme", async ({
+  page,
+}) => {
+  await openSodiumChloride(page);
+  const viewer = page.getByRole("application", {
+    name: /Interactive 3D view/,
+  });
+  const initialPixels = await selectionPixels(page);
+  expect(initialPixels.axisRed).toBeGreaterThan(20);
+  expect(initialPixels.axisGreen).toBeGreaterThan(20);
+  expect(initialPixels.axisBlue).toBeGreaterThan(20);
+
+  await page.getByRole("button", { name: "Structure information" }).click();
+  await page.locator(".atom-info-table tbody tr").last().click();
+  await page
+    .getByRole("button", { name: "Close structure information" })
+    .click();
+
+  const styleSelect = page.getByLabel("Global display style");
+  for (const theme of ["dark", "light"] as const) {
+    if (theme === "light")
+      await page.getByRole("button", { name: "Toggle theme" }).click();
+    for (const style of [
+      "ball-and-stick",
+      "stick",
+      "space-filling",
+      "wireframe",
+      "atom-only",
+    ]) {
+      await styleSelect.selectOption(style);
+      await expect(viewer).toHaveAttribute("data-selected-count", "1");
+      await page.waitForTimeout(30);
+      const pixels = await selectionPixels(page);
+      expect(
+        pixels.rimCount,
+        `${theme} ${style} selection rim should be visible`,
+      ).toBeGreaterThan(10);
+      await page.screenshot({
+        path: `test-results/final-nacl-${theme}-${style}.png`,
+        fullPage: true,
+      });
+    }
+  }
+});
+
+test("makes a grabbed peripheral atom follow horizontal and vertical drags", async ({
+  page,
+}) => {
+  for (const projection of ["perspective", "orthographic"] as const) {
+    for (const direction of ["horizontal", "vertical"] as const) {
+      await openWater(page);
+      if (projection === "orthographic")
+        await page.getByRole("button", { name: /perspective/ }).click();
+      await page.getByRole("button", { name: "Structure information" }).click();
+      const rows = page.locator(".atom-info-table tbody tr");
+      const rowCount = await rows.count();
+      let bestIndex = 0;
+      let bestOffset = -1;
+      for (let index = 0; index < rowCount; index += 1) {
+        await rows.nth(index).click();
+        await page.waitForTimeout(20);
+        const pixels = await selectionPixels(page);
+        const offset = Math.abs(
+          direction === "horizontal"
+            ? pixels.x - pixels.width / 2
+            : pixels.y - pixels.height / 2,
+        );
+        if (offset > bestOffset) {
+          bestOffset = offset;
+          bestIndex = index;
+        }
+        await rows.nth(index).click();
+      }
+      await rows.nth(bestIndex).click();
+      await page
+        .getByRole("button", { name: "Close structure information" })
+        .click();
+      const canvas = page.locator(".viewer canvas");
+      const box = (await canvas.boundingBox())!;
+      const before = await selectionPixels(page);
+      expect(before.count).toBeGreaterThan(10);
+      const startX = box.x + (before.x / before.width) * box.width;
+      const startY = box.y + (before.y / before.height) * box.height;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(
+        startX + (direction === "horizontal" ? 40 : 0),
+        startY + (direction === "vertical" ? 40 : 0),
+        { steps: 8 },
+      );
+      await page.mouse.up();
+      await page.waitForTimeout(50);
+      const after = await selectionPixels(page);
+      expect(
+        direction === "horizontal" ? after.x - before.x : after.y - before.y,
+        `${projection} ${direction} object-grab movement`,
+      ).toBeGreaterThan(3);
+    }
+  }
+});
+
+test("distinguishes clicks, rotation, pan, zoom, and rectangle selection", async ({
+  page,
+}) => {
+  await openSodiumChloride(page);
+  const viewer = page.getByRole("application", {
+    name: /Interactive 3D view/,
+  });
+  const sceneRevision = await viewer.getAttribute("data-scene-revision");
+  await page.getByRole("button", { name: "Structure information" }).click();
+  await page.locator(".atom-info-table tbody tr").last().click();
+  await page
+    .getByRole("button", { name: "Close structure information" })
+    .click();
+  await expect(viewer).toHaveAttribute("data-selected-count", "1");
+  await expect(viewer).toHaveAttribute("data-scene-revision", sceneRevision!);
+
+  const canvas = viewer.locator("canvas");
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.5, {
+    steps: 6,
+  });
+  await page.mouse.up();
+  await expect(viewer).toHaveAttribute("data-selected-count", "1");
+  await expect(viewer).toHaveAttribute("data-scene-revision", sceneRevision!);
+
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.55, {
+    steps: 4,
+  });
+  await page.mouse.up({ button: "right" });
+  await page.mouse.wheel(0, 120);
+  await page.getByRole("button", { name: /perspective/ }).click();
+  await page.getByRole("button", { name: /orthographic/ }).click();
+  await expect(viewer).toHaveAttribute("data-selected-count", "1");
+
+  await page.keyboard.down("Shift");
+  await page.mouse.move(box.x + 2, box.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 2, box.y + box.height - 2, {
+    steps: 8,
+  });
+  await expect(page.locator(".selection-rectangle")).toBeVisible();
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await expect(page.locator(".selection-rectangle")).toHaveCount(0);
+  const afterBox = Number(await viewer.getAttribute("data-selected-count"));
+  expect(afterBox).toBeGreaterThan(1);
+
+  await page.keyboard.down("Shift");
+  await page.mouse.move(box.x + 2, box.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 5, box.y + 5);
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await expect(viewer).toHaveAttribute("data-selected-count", String(afterBox));
+
+  await page.mouse.click(box.x + 2, box.y + 2);
+  await expect(viewer).toHaveAttribute("data-selected-count", "0");
 });
 
 test("filters disorder without mutating source data", async ({ page }) => {
@@ -172,7 +442,7 @@ test("compares multiple local CIFs without replacing the active structure", asyn
 }) => {
   await openSodiumChloride(page);
   const activeTitle = await page
-    .getByRole("img", { name: /Interactive 3D view/ })
+    .getByRole("application", { name: /Interactive 3D view/ })
     .getAttribute("aria-label");
   await page.getByRole("tab", { name: "Compare" }).click();
   await page
@@ -184,7 +454,7 @@ test("compares multiple local CIFs without replacing the active structure", asyn
   await expect(page.getByText("synthetic-molecule.cif").first()).toBeVisible();
   expect(
     await page
-      .getByRole("img", { name: /Interactive 3D view/ })
+      .getByRole("application", { name: /Interactive 3D view/ })
       .getAttribute("aria-label"),
   ).toBe(activeTitle);
   await page.getByRole("button", { name: "Compare local packing" }).click();
@@ -237,7 +507,7 @@ test("makes no off-origin requests and supports repository-subpath assets", asyn
   await page.goto("/");
   await page.getByRole("button", { name: /Benzene/ }).click();
   await expect(
-    page.getByRole("img", { name: /Interactive 3D view/ }),
+    page.getByRole("application", { name: /Interactive 3D view/ }),
   ).toBeVisible();
   expect(offOrigin).toEqual([]);
   expect(failures).toEqual([]);
